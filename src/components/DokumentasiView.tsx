@@ -1,0 +1,590 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Camera,
+  ImagePlus,
+  Printer,
+  Search,
+  Trash2,
+} from 'lucide-react';
+import type { KwitansiItem, MadrasahSettings, NotaItem } from '../types/bos';
+import { formatRupiah, formatTanggalIndo, makeId } from '../lib/format';
+import {
+  compressDocPhoto,
+  getAllDocPhotos,
+  saveDocPhotos,
+  type DocPhotoItem,
+} from '../lib/docPhotosDb';
+import { KopSurat } from './KopSurat';
+import { PaperSettingsControl } from './PaperSettingsControl';
+import { getPaperLabel, usePrintSettings } from '../lib/printSettings';
+import type { ConfirmCardOptions } from './ConfirmCard';
+
+interface DokumentasiViewProps {
+  notaList?: NotaItem[];
+  kwitansiList: KwitansiItem[];
+  settings: MadrasahSettings;
+  onRequestConfirm: (opts: ConfirmCardOptions) => void;
+}
+
+const MAX_PHOTOS_PER_KWITANSI = 4;
+
+export function DokumentasiView({
+  notaList = [],
+  kwitansiList,
+  settings,
+  onRequestConfirm,
+}: DokumentasiViewProps) {
+  const { printSettings, setPaperSize, setOrientation } = usePrintSettings(settings.ukuranKertas);
+  const [photosMap, setPhotosMap] = useState<Record<string, DocPhotoItem[]>>({});
+  const [loaded, setLoaded] = useState(false);
+  const [search, setSearch] = useState('');
+  const [filterMode, setFilterMode] = useState<'all' | 'has_photo' | 'empty'>('all');
+  const [activeKwitansiId, setActiveKwitansiId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [uploadingId, setUploadingId] = useState<string | null>(null);
+  const [printTarget, setPrintTarget] = useState<string | 'ALL' | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const fileInputsRef = useRef<Record<string, HTMLInputElement | null>>({});
+
+  useEffect(() => {
+    let active = true;
+    void getAllDocPhotos().then((data) => {
+      if (active) {
+        setPhotosMap(data);
+        setLoaded(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const clearPrint = () => setPrintTarget(null);
+    window.addEventListener('afterprint', clearPrint);
+    return () => window.removeEventListener('afterprint', clearPrint);
+  }, []);
+
+  // Build lookup of legacy linked Nota IDs solely to preserve photos previously uploaded before Kwitansi-only sync
+  const legacyNotaByKwId = useMemo(() => {
+    const byId = new Map<string, NotaItem>();
+    const byNomor = new Map<string, NotaItem>();
+    notaList.forEach((n) => {
+      if (n.kwitansiId && !byId.has(n.kwitansiId)) byId.set(n.kwitansiId, n);
+      const normNomor = (n.nomorKwitansi || '').trim().toLowerCase();
+      if (normNomor && !byNomor.has(normNomor)) byNomor.set(normNomor, n);
+    });
+    return { byId, byNomor };
+  }, [notaList]);
+
+  // Synchronized strictly 1:1 with Kwitansi Dana BOS (NOT Nota Penjualan)
+  const entries = useMemo(() => {
+    return kwitansiList
+      .map((kw) => {
+        const storageId = `kwt_${kw.id}`;
+        const legacyNota =
+          legacyNotaByKwId.byId.get(kw.id) ||
+          legacyNotaByKwId.byNomor.get((kw.nomorKwitansi || '').trim().toLowerCase()) ||
+          null;
+        const photos =
+          photosMap[storageId] ||
+          (legacyNota ? photosMap[legacyNota.id] : undefined) ||
+          [];
+
+        return {
+          id: storageId,
+          kwitansi: kw,
+          nomorKwitansi: kw.nomorKwitansi || '-',
+          tanggal: kw.tanggal || '',
+          kode: kw.kodeKegiatan || '-',
+          penerima: kw.dibayarKepada || '-',
+          nominal: kw.jumlahBruto || 0,
+          photos,
+        };
+      })
+      .sort((a, b) => {
+        const dateCmp = (b.tanggal || '').localeCompare(a.tanggal || '');
+        if (dateCmp !== 0) return dateCmp;
+        return (a.nomorKwitansi || '').localeCompare(b.nomorKwitansi || '');
+      });
+  }, [kwitansiList, legacyNotaByKwId, photosMap]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return entries.filter((item) => {
+      if (filterMode === 'has_photo' && item.photos.length === 0) return false;
+      if (filterMode === 'empty' && item.photos.length > 0) return false;
+      if (!q) return true;
+      return (
+        item.nomorKwitansi.toLowerCase().includes(q) ||
+        item.kode.toLowerCase().includes(q) ||
+        item.penerima.toLowerCase().includes(q) ||
+        (item.kwitansi.uraian || '').toLowerCase().includes(q)
+      );
+    });
+  }, [entries, search, filterMode]);
+
+  const addFilesToKwitansi = async (storageId: string, files: File[]) => {
+    const imageFiles = files.filter((f) => f.type.startsWith('image/'));
+    if (imageFiles.length === 0) {
+      setErrorMsg('Pilih berkas gambar yang valid (JPG, PNG, WEBP).');
+      return;
+    }
+
+    const existing = entries.find((e) => e.id === storageId)?.photos || photosMap[storageId] || [];
+    const remainingSlots = MAX_PHOTOS_PER_KWITANSI - existing.length;
+    if (remainingSlots <= 0) {
+      setErrorMsg(`Maksimal ${MAX_PHOTOS_PER_KWITANSI} foto per kwitansi. Hapus salah satu foto terlebih dahulu.`);
+      return;
+    }
+
+    setErrorMsg(null);
+    setUploadingId(storageId);
+    try {
+      const toProcess = imageFiles.slice(0, remainingSlots);
+      const newItems: DocPhotoItem[] = [];
+      for (const file of toProcess) {
+        const dataUrl = await compressDocPhoto(file, 1400, 0.82);
+        newItems.push({
+          id: makeId('img'),
+          name: file.name || `foto-${new Date().toISOString().slice(0, 10)}.jpg`,
+          dataUrl,
+          addedAt: Date.now(),
+        });
+      }
+      const next = [...existing, ...newItems];
+      await saveDocPhotos(storageId, next);
+      setPhotosMap((prev) => ({ ...prev, [storageId]: next }));
+    } catch {
+      setErrorMsg('Gagal memproses foto. Pastikan format gambar didukung browser.');
+    } finally {
+      setUploadingId(null);
+    }
+  };
+
+  // Support Ctrl+V paste onto active Kwitansi documentation frame
+  useEffect(() => {
+    if (!activeKwitansiId) return;
+    const handlePaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      const files: File[] = [];
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (item.type.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+      if (files.length > 0) {
+        e.preventDefault();
+        void addFilesToKwitansi(activeKwitansiId, files);
+      }
+    };
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  });
+
+  const handleRemovePhoto = (storageId: string, photo: DocPhotoItem) => {
+    onRequestConfirm({
+      title: 'Hapus Foto Dokumentasi?',
+      message: 'Foto ini akan dihapus dari lembar dokumentasi kwitansi.',
+      confirmLabel: 'Ya, Hapus Foto',
+      variant: 'danger',
+      onConfirm: async () => {
+        const existing = entries.find((e) => e.id === storageId)?.photos || photosMap[storageId] || [];
+        const next = existing.filter((p) => p.id !== photo.id);
+        await saveDocPhotos(storageId, next);
+        setPhotosMap((prev) => ({ ...prev, [storageId]: next }));
+      },
+    });
+  };
+
+  const triggerPrint = (target: string | 'ALL') => {
+    setPrintTarget(target);
+    window.setTimeout(() => {
+      window.print();
+    }, 90);
+  };
+
+  const itemsToPrint = useMemo(() => {
+    if (printTarget === null || printTarget === 'ALL') return filtered;
+    return entries.filter((e) => e.id === printTarget);
+  }, [printTarget, filtered, entries]);
+
+  const withPhotoCount = entries.filter((e) => e.photos.length > 0).length;
+
+  return (
+    <div className="space-y-5">
+      {/* Screen Header */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-slate-200 no-print">
+        <div>
+          <p className="text-xs text-slate-500">
+            Sinkron Otomatis dengan Kwitansi Dana BOS · Tempel (Ctrl+V), Tarik &amp; Lepas, atau Cetak {getPaperLabel(printSettings)}
+          </p>
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight mt-1">
+            Dokumentasi Kwitansi Dana BOS
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <PaperSettingsControl
+            value={printSettings}
+            onChangeSize={setPaperSize}
+            onChangeOrientation={setOrientation}
+            compact
+          />
+          <button
+            type="button"
+            disabled={filtered.length === 0}
+            onClick={() => triggerPrint('ALL')}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 cursor-pointer whitespace-nowrap disabled:opacity-50"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            Cetak Semua {printSettings.paperSize} ({filtered.length})
+          </button>
+        </div>
+      </div>
+
+      {/* Filters & Info */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 no-print">
+        <div className="relative flex-1 max-w-md">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Cari nomor kwitansi, kode kegiatan, uraian, atau penerima..."
+            className="w-full pl-9 pr-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-700/30 focus:border-emerald-700"
+          />
+        </div>
+
+        <div className="flex items-center gap-3 flex-wrap">
+          <span className="text-xs text-slate-500">
+            {withPhotoCount} dari {entries.length} kwitansi sudah berfoto
+          </span>
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            {(
+              [
+                ['all', 'Semua'],
+                ['has_photo', 'Ada Foto'],
+                ['empty', 'Belum Ada Foto'],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => setFilterMode(val)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  filterMode === val
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {errorMsg && (
+        <div className="px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center justify-between no-print">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="font-semibold hover:underline cursor-pointer"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
+
+      {/* Cards Grid (Screen) */}
+      <div className="no-print">
+        {!loaded ? (
+          <div className="py-12 text-center text-xs text-slate-500">
+            Memuat arsip foto dokumentasi...
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="bg-white border border-slate-200 rounded-xl py-14 px-6 text-center">
+            <Camera className="w-10 h-10 text-slate-300 mx-auto mb-3" />
+            <p className="text-sm font-semibold text-slate-700">
+              {entries.length === 0
+                ? 'Belum ada Kwitansi Dana BOS untuk didokumentasikan'
+                : 'Tidak ada kwitansi sesuai pencarian/filter'}
+            </p>
+            <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+              Setiap data pada menu <strong>Kwitansi BOS</strong> akan otomatis sinkron dan mendapatkan lembar bingkai foto dokumentasi di sini.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+            {filtered.map((item) => {
+              const isSelected = activeKwitansiId === item.id;
+              const isDragOver = dragOverId === item.id;
+              const isBusy = uploadingId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  tabIndex={0}
+                  onClick={() => setActiveKwitansiId(item.id)}
+                  onFocus={() => setActiveKwitansiId(item.id)}
+                  className={`bg-white rounded-xl border transition-all p-5 flex flex-col gap-3 outline-none ${
+                    isSelected
+                      ? 'border-emerald-600 ring-2 ring-emerald-700/15'
+                      : 'border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  {/* Required Metadata Header directly ABOVE the photo borderline */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="space-y-0.5 text-sm text-slate-900">
+                      <p className="text-base font-bold text-slate-900">Dokumentasi</p>
+                      <table className="text-xs sm:text-[13px] text-slate-800 mt-1">
+                        <tbody>
+                          <tr>
+                            <td className="pr-2 font-semibold whitespace-nowrap">Nomor Kwitansi</td>
+                            <td className="pr-1.5">:</td>
+                            <td className="font-mono font-semibold text-slate-900">
+                              {item.nomorKwitansi}
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="pr-2 font-semibold whitespace-nowrap">Tanggal</td>
+                            <td className="pr-1.5">:</td>
+                            <td>{formatTanggalIndo(item.tanggal, settings.formatTanggal)}</td>
+                          </tr>
+                          <tr>
+                            <td className="pr-2 font-semibold whitespace-nowrap">Kode</td>
+                            <td className="pr-1.5">:</td>
+                            <td className="font-mono">{item.kode}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="flex flex-col items-end gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          triggerPrint(item.id);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        Cetak {printSettings.paperSize}
+                      </button>
+                      <span className="text-[11px] font-sans tabular-nums text-slate-500 text-right">
+                        {item.penerima} · {formatRupiah(item.nominal)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Borderline Photo Frame */}
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragOverId(item.id);
+                    }}
+                    onDragLeave={() => setDragOverId(null)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragOverId(null);
+                      const files = Array.from(e.dataTransfer.files || []);
+                      void addFilesToKwitansi(item.id, files);
+                    }}
+                    className={`border-2 border-dashed rounded-lg p-3 min-h-[240px] flex flex-col justify-center transition-colors ${
+                      isDragOver
+                        ? 'border-emerald-700 bg-emerald-50/70'
+                        : 'border-slate-500 bg-slate-50/40'
+                    }`}
+                  >
+                    <input
+                      ref={(el) => {
+                        fileInputsRef.current[item.id] = el;
+                      }}
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        const files = Array.from(e.target.files || []);
+                        void addFilesToKwitansi(item.id, files);
+                        e.target.value = '';
+                      }}
+                    />
+
+                    {item.photos.length === 0 ? (
+                      <div className="flex flex-col items-center justify-center text-center py-8 px-4">
+                        <ImagePlus className="w-9 h-9 text-slate-400 mb-2" />
+                        <p className="text-xs font-semibold text-slate-700">
+                          {isBusy ? 'Memproses foto...' : 'Tempat Menempel / Upload Foto Dokumentasi'}
+                        </p>
+                        <p className="text-[11px] text-slate-500 mt-1">
+                          Klik tombol di bawah, seret gambar ke kotak ini, atau klik kartu lalu tekan{' '}
+                          <kbd className="px-1.5 py-0.5 bg-white border border-slate-300 rounded text-[10px] font-mono">
+                            Ctrl+V
+                          </kbd>
+                        </p>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            fileInputsRef.current[item.id]?.click();
+                          }}
+                          className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-emerald-900 bg-white border border-emerald-300 rounded-lg hover:bg-emerald-50 cursor-pointer"
+                        >
+                          <ImagePlus className="w-3.5 h-3.5" />
+                          Pilih Foto
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        <div
+                          className={`grid gap-2.5 ${
+                            item.photos.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
+                          }`}
+                        >
+                          {item.photos.map((photo) => (
+                            <div
+                              key={photo.id}
+                              className="relative group rounded-md overflow-hidden border border-slate-300 bg-white"
+                            >
+                              <img
+                                src={photo.dataUrl}
+                                alt={`Dokumentasi ${item.nomorKwitansi}`}
+                                className="w-full h-48 object-contain bg-white"
+                              />
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRemovePhoto(item.id, photo);
+                                }}
+                                className="absolute top-1.5 right-1.5 p-1.5 rounded-md bg-rose-600/90 text-white opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity hover:bg-rose-700 cursor-pointer"
+                                title="Hapus foto"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+
+                        {item.photos.length < MAX_PHOTOS_PER_KWITANSI && (
+                          <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
+                            <span>
+                              {item.photos.length}/{MAX_PHOTOS_PER_KWITANSI} foto · tekan Ctrl+V untuk menempel lagi
+                            </span>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                fileInputsRef.current[item.id]?.click();
+                              }}
+                              className="inline-flex items-center gap-1 font-semibold text-emerald-800 hover:underline cursor-pointer"
+                            >
+                              <ImagePlus className="w-3.5 h-3.5" />
+                              Tambah Foto
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Print-Only A4 Sheets (1–2 cards per A4 page, Arial font, KopSurat with logo) */}
+      <div className="print-only print-sheet font-print-arial text-slate-900">
+        {itemsToPrint.map((item, idx) => {
+          const isStartOfPage = idx % 2 === 0;
+          return (
+            <div
+              key={item.id}
+              className={`print-break-inside-avoid ${
+                isStartOfPage && idx > 0 ? 'mt-8 pt-6 border-t border-dashed border-slate-400' : idx > 0 ? 'mt-6' : ''
+              }`}
+              style={
+                isStartOfPage && idx > 0
+                  ? { pageBreakBefore: 'always', breakBefore: 'page' }
+                  : undefined
+              }
+            >
+              {isStartOfPage && <KopSurat settings={settings} forceLogo={true} />}
+
+              <div className="mt-3 mb-2">
+                <p className="text-sm font-bold uppercase tracking-wide">Dokumentasi</p>
+                <table className="table-borderless text-xs mt-1 leading-snug">
+                  <tbody>
+                    <tr>
+                      <td className="pr-2 font-semibold w-32">Nomor Kwitansi</td>
+                      <td className="pr-1.5">:</td>
+                      <td className="font-semibold">{item.nomorKwitansi}</td>
+                    </tr>
+                    <tr>
+                      <td className="pr-2 font-semibold">Tanggal</td>
+                      <td className="pr-1.5">:</td>
+                      <td>{formatTanggalIndo(item.tanggal, settings.formatTanggal)}</td>
+                    </tr>
+                    <tr>
+                      <td className="pr-2 font-semibold">Kode</td>
+                      <td className="pr-1.5">:</td>
+                      <td>{item.kode}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Clean printable borderline frame (always visible even if empty so physical photos can be glued) */}
+              <div
+                className="border-2 border-dashed border-slate-800 p-3 flex items-center justify-center bg-white"
+                style={{ minHeight: item.photos.length === 0 ? '88mm' : '82mm' }}
+              >
+                {item.photos.length === 0 ? (
+                  <p className="text-[11px] text-slate-400">
+                    (Tempelkan foto bukti dokumentasi / barang / kegiatan di dalam kotak ini)
+                  </p>
+                ) : (
+                  <div
+                    className={`w-full grid gap-2.5 ${
+                      item.photos.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
+                    }`}
+                  >
+                    {item.photos.map((photo) => (
+                      <div
+                        key={photo.id}
+                        className="border border-slate-400 flex items-center justify-center bg-white p-1"
+                      >
+                        <img
+                          src={photo.dataUrl}
+                          alt={`Dokumentasi ${item.nomorKwitansi}`}
+                          className="max-w-full object-contain"
+                          style={{
+                            maxHeight: item.photos.length === 1 ? '78mm' : '38mm',
+                          }}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Subtle Storage Note */}
+      <p className="text-[11px] text-slate-500 no-print">
+        Catatan: Foto dokumentasi tersimpan di penyimpanan lokal peramban ini agar beresolusi tajam saat dicetak. Bingkai kosong tetap tercetak rapi di kertas {printSettings.paperSize} ({printSettings.orientation === 'landscape' ? 'Landscape' : 'Portrait'}) apabila foto ingin ditempel secara manual.
+      </p>
+    </div>
+  );
+}

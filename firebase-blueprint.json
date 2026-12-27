@@ -1,0 +1,311 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil pengguna aplikasi BOSku Berkibar dengan kontrol peran Admin atau Madrasah",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "madrasah"] },
+        "madrasahName": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": ["uid", "email", "displayName", "role", "madrasahName", "status", "createdAt", "updatedAt"]
+    },
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Dokumen penanda hak akses Administrator terverifikasi",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "grantedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "MadrasahSettings": {
+      "title": "MadrasahSettings",
+      "description": "Konfigurasi kustomisasi identitas madrasah, kop surat, tarif pajak, dan format laporan",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "namaMadrasah": { "type": "string", "maxLength": 160 },
+        "statusMadrasah": { "type": "string", "enum": ["negeri", "swasta"] },
+        "jenjangMadrasah": { "type": "string", "enum": ["RA", "MI", "MTs", "MA/MAK"] },
+        "nsm": { "type": "string", "maxLength": 40 },
+        "npsn": { "type": "string", "maxLength": 40 },
+        "alamat": { "type": "string", "maxLength": 300 },
+        "kabupaten": { "type": "string", "maxLength": 120 },
+        "provinsi": { "type": "string", "maxLength": 120 },
+        "namaKepala": { "type": "string", "maxLength": 120 },
+        "nipKepala": { "type": "string", "maxLength": 50 },
+        "namaBendahara": { "type": "string", "maxLength": 120 },
+        "nipBendahara": { "type": "string", "maxLength": 50 },
+        "logoUrl": { "type": "string", "maxLength": 80000 },
+        "kopBaris1": { "type": "string", "maxLength": 160 },
+        "kopBaris2": { "type": "string", "maxLength": 160 },
+        "kopBaris3": { "type": "string", "maxLength": 200 },
+        "tahunAnggaran": { "type": "string", "maxLength": 10 },
+        "tahapBos": { "type": "string", "enum": ["Triwulan I", "Triwulan II", "Triwulan III", "Triwulan IV", "Tahap I", "Tahap II", "Tahunan"] },
+        "paguAnggaran": { "type": "number" },
+        "ppnRate": { "type": "number" },
+        "pph21Rate": { "type": "number" },
+        "pph22Rate": { "type": "number" },
+        "pph23Rate": { "type": "number" },
+        "pph4Ayat2Rate": { "type": "number" },
+        "nomorAwalKwitansi": { "type": "string", "maxLength": 60 },
+        "formatTanggal": { "type": "string", "enum": ["id-long", "id-short", "iso"] },
+        "tampilkanNip": { "type": "boolean" },
+        "tampilkanLogoKop": { "type": "boolean" },
+        "ukuranKertas": { "type": "string", "enum": ["A4", "F4"] },
+        "catatanKakiLaporan": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "ownerId",
+        "namaMadrasah",
+        "tahunAnggaran",
+        "tahapBos",
+        "paguAnggaran",
+        "ppnRate",
+        "pph21Rate",
+        "pph22Rate",
+        "pph23Rate",
+        "pph4Ayat2Rate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ErkamItem": {
+      "title": "ErkamItem",
+      "description": "Rencana kerja dan anggaran madrasah hasil impor ERKAM untuk diolah menjadi bukti kwitansi",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kodeKegiatan": { "type": "string", "maxLength": 40 },
+        "kodeRekening": { "type": "string", "maxLength": 40 },
+        "uraianKegiatan": { "type": "string", "maxLength": 260 },
+        "komponenBos": { "type": "string", "maxLength": 140 },
+        "subKategori": { "type": "string", "maxLength": 140 },
+        "satuan": { "type": "string", "maxLength": 40 },
+        "volume": { "type": "number" },
+        "hargaSatuan": { "type": "number" },
+        "jumlahAnggaran": { "type": "number" },
+        "realisasiJumlah": { "type": "number" },
+        "sumberDana": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["belum_terealisasi", "sebagian", "selesai"] },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "ownerId",
+        "kodeKegiatan",
+        "kodeRekening",
+        "uraianKegiatan",
+        "komponenBos",
+        "volume",
+        "hargaSatuan",
+        "jumlahAnggaran",
+        "realisasiJumlah",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "KwitansiItem": {
+      "title": "KwitansiItem",
+      "description": "Bukti kwitansi pengeluaran dana BOS lengkap dengan perhitungan beban pajak",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nomorKwitansi": { "type": "string", "maxLength": 80 },
+        "tanggal": { "type": "string", "maxLength": 20 },
+        "kodeKegiatan": { "type": "string", "maxLength": 40 },
+        "erkamId": { "type": "string", "maxLength": 128 },
+        "komponenBos": { "type": "string", "maxLength": 140 },
+        "uraian": { "type": "string", "maxLength": 360 },
+        "diterimaDari": { "type": "string", "maxLength": 160 },
+        "dibayarKepada": { "type": "string", "maxLength": 160 },
+        "npwpToko": { "type": "string", "maxLength": 40 },
+        "alamatToko": { "type": "string", "maxLength": 240 },
+        "kategoriPajak": {
+          "type": "string",
+          "enum": [
+            "non_pajak",
+            "barang_ppn_only",
+            "barang_ppn_pph22",
+            "jasa_pph23",
+            "honor_pph21_final5",
+            "honor_pph21_narasumber",
+            "honor_pph21_gol3",
+            "honor_pph21_gol4",
+            "honor_pph21",
+            "sewa_pph4_2",
+            "konstruksi_kecil_pph4_2",
+            "konstruksi_non_kualifikasi_pph4_2",
+            "manual"
+          ]
+        },
+        "jumlahBruto": { "type": "number" },
+        "ppn": { "type": "number" },
+        "pph21": { "type": "number" },
+        "pph22": { "type": "number" },
+        "pph23": { "type": "number" },
+        "pph4Ayat2": { "type": "number" },
+        "totalPajak": { "type": "number" },
+        "jumlahNetto": { "type": "number" },
+        "metodeBayar": { "type": "string", "enum": ["tunai", "transfer", "giro"] },
+        "sumberDana": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["draft", "lunas", "terverifikasi"] },
+        "dibuatOleh": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "ownerId",
+        "nomorKwitansi",
+        "tanggal",
+        "kodeKegiatan",
+        "komponenBos",
+        "uraian",
+        "dibayarKepada",
+        "kategoriPajak",
+        "jumlahBruto",
+        "ppn",
+        "pph21",
+        "pph22",
+        "pph23",
+        "pph4Ayat2",
+        "totalPajak",
+        "jumlahNetto",
+        "metodeBayar",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "NotaItem": {
+      "title": "NotaItem",
+      "description": "Nota penjualan / faktur pembelian barang dan jasa pendukung kwitansi",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nomorNota": { "type": "string", "maxLength": 80 },
+        "kwitansiId": { "type": "string", "maxLength": 128 },
+        "nomorKwitansi": { "type": "string", "maxLength": 80 },
+        "tanggal": { "type": "string", "maxLength": 20 },
+        "namaToko": { "type": "string", "maxLength": 160 },
+        "alamatToko": { "type": "string", "maxLength": 240 },
+        "teleponToko": { "type": "string", "maxLength": 40 },
+        "npwpToko": { "type": "string", "maxLength": 40 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "ppn": { "type": "number" },
+        "pph": { "type": "number" },
+        "totalAkhir": { "type": "number" },
+        "catatan": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["valid", "revisi"] },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": ["ownerId", "nomorNota", "tanggal", "namaToko", "items", "subtotal", "ppn", "pph", "totalAkhir", "status", "createdAt", "updatedAt"]
+    },
+    "BkuEntry": {
+      "title": "BkuEntry",
+      "description": "Catatan transaksi Buku Kas Umum (BKU) debit/kredit tunai maupun bank",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tanggal": { "type": "string", "maxLength": 20 },
+        "noBukti": { "type": "string", "maxLength": 80 },
+        "kodeRekening": { "type": "string", "maxLength": 60 },
+        "uraian": { "type": "string", "maxLength": 320 },
+        "jenis": { "type": "string", "enum": ["penerimaan", "pengeluaran", "pajak_pungut", "pajak_setor", "tarik_tunai", "setor_bank"] },
+        "debit": { "type": "number" },
+        "kredit": { "type": "number" },
+        "metodeKas": { "type": "string", "enum": ["tunai", "bank"] },
+        "refKwitansiId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": ["ownerId", "tanggal", "noBukti", "uraian", "jenis", "debit", "kredit", "metodeKas", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Riwayat log aktivitas pengguna untuk audit sistem keamanan",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "actorRole": { "type": "string", "enum": ["admin", "madrasah"] },
+        "action": { "type": "string", "enum": ["create", "update", "delete", "import", "export", "login", "settings", "role_change"] },
+        "module": { "type": "string", "maxLength": 60 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "description": { "type": "string", "maxLength": 360 },
+        "createdAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": ["ownerId", "actorUid", "actorEmail", "actorName", "actorRole", "action", "module", "description", "createdAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Notifikasi otomatis untuk setiap transaksi baru, pajak, impor ERKAM, atau aktivitas sistem",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "maxLength": 300 },
+        "type": { "type": "string", "enum": ["transaksi", "pajak", "erkam", "sistem"] },
+        "isRead": { "type": "boolean" },
+        "refModule": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": ["ownerId", "title", "message", "type", "isRead", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Profil pengguna dan hak akses role (admin / madrasah)"
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "AdminGrant" },
+      "description": "Daftar grant hak akses admin terpercaya"
+    },
+    "/settings/{ownerId}": {
+      "schema": { "$ref": "MadrasahSettings" },
+      "description": "Pengaturan kop surat, nama madrasah, logo, kepala madrasah, tarif pajak, format cetak"
+    },
+    "/erkam/{erkamId}": {
+      "schema": { "$ref": "ErkamItem" },
+      "description": "Item rencana anggaran hasil impor ERKAM"
+    },
+    "/kwitansi/{kwitansiId}": {
+      "schema": { "$ref": "KwitansiItem" },
+      "description": "Dokumen kwitansi pengeluaran BOS dan rincian pajak"
+    },
+    "/nota/{notaId}": {
+      "schema": { "$ref": "NotaItem" },
+      "description": "Dokumen nota penjualan / faktur barang pendukung kwitansi"
+    },
+    "/bku/{bkuId}": {
+      "schema": { "$ref": "BkuEntry" },
+      "description": "Entri Buku Kas Umum debit dan kredit"
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "AuditLog" },
+      "description": "Log aktivitas audit tidak dapat diubah (append-only)"
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "AppNotification" },
+      "description": "Notifikasi otomatis transaksi baru per pengguna"
+    }
+  }
+}

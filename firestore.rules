@@ -1,0 +1,511 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Global Hardened Primitives
+    // ------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'zaeymar@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+        (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isOwner(ownerId) {
+      return isVerified() && request.auth.uid == ownerId;
+    }
+
+    function isStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isReqStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isNonNegNum(val) {
+      return val is number && val >= 0 && val <= 100000000000;
+    }
+
+    // ------------------------------------------------------------------
+    // Entity Validation Blueprints (no existing()/diff() inside helpers)
+    // ------------------------------------------------------------------
+    function isValidUserProfile(d) {
+      return d.keys().hasAll(['uid', 'email', 'displayName', 'role', 'madrasahName', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'madrasahName', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(d.uid)
+        && isReqStr(d.email, 160)
+        && isReqStr(d.displayName, 120)
+        && d.role in ['admin', 'madrasah']
+        && isStr(d.madrasahName, 160)
+        && d.status in ['active', 'inactive']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidAdminGrant(d) {
+      return d.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt'])
+        && d.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt'])
+        && isValidId(d.uid)
+        && isReqStr(d.email, 160)
+        && isReqStr(d.grantedBy, 128)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidSettings(d) {
+      return d.keys().hasAll([
+          'ownerId', 'namaMadrasah', 'tahunAnggaran', 'tahapBos', 'paguAnggaran',
+          'ppnRate', 'pph21Rate', 'pph22Rate', 'pph23Rate', 'pph4Ayat2Rate',
+          'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'ownerId', 'namaMadrasah', 'statusMadrasah', 'jenjangMadrasah', 'nsm', 'npsn',
+          'alamat', 'kabupaten', 'provinsi', 'namaKepala', 'nipKepala', 'namaBendahara',
+          'nipBendahara', 'logoUrl', 'kopBaris1', 'kopBaris2', 'kopBaris3', 'tahunAnggaran',
+          'tahapBos', 'paguAnggaran', 'ppnRate', 'pph21Rate', 'pph22Rate', 'pph23Rate',
+          'pph4Ayat2Rate', 'nomorAwalKwitansi', 'formatTanggal', 'tampilkanNip',
+          'tampilkanLogoKop', 'ukuranKertas', 'catatanKakiLaporan', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(d.ownerId)
+        && isReqStr(d.namaMadrasah, 160)
+        && (!('statusMadrasah' in d) || d.statusMadrasah in ['negeri', 'swasta'])
+        && (!('jenjangMadrasah' in d) || d.jenjangMadrasah in ['RA', 'MI', 'MTs', 'MA/MAK'])
+        && (!('nsm' in d) || isStr(d.nsm, 40))
+        && (!('npsn' in d) || isStr(d.npsn, 40))
+        && (!('alamat' in d) || isStr(d.alamat, 300))
+        && (!('kabupaten' in d) || isStr(d.kabupaten, 120))
+        && (!('provinsi' in d) || isStr(d.provinsi, 120))
+        && (!('namaKepala' in d) || isStr(d.namaKepala, 120))
+        && (!('nipKepala' in d) || isStr(d.nipKepala, 50))
+        && (!('namaBendahara' in d) || isStr(d.namaBendahara, 120))
+        && (!('nipBendahara' in d) || isStr(d.nipBendahara, 50))
+        && (!('logoUrl' in d) || isStr(d.logoUrl, 80000))
+        && (!('kopBaris1' in d) || isStr(d.kopBaris1, 160))
+        && (!('kopBaris2' in d) || isStr(d.kopBaris2, 160))
+        && (!('kopBaris3' in d) || isStr(d.kopBaris3, 200))
+        && isReqStr(d.tahunAnggaran, 10)
+        && d.tahapBos in ['Triwulan I', 'Triwulan II', 'Triwulan III', 'Triwulan IV', 'Tahap I', 'Tahap II', 'Tahunan']
+        && isNonNegNum(d.paguAnggaran)
+        && isNonNegNum(d.ppnRate) && d.ppnRate <= 30
+        && isNonNegNum(d.pph21Rate) && d.pph21Rate <= 35
+        && isNonNegNum(d.pph22Rate) && d.pph22Rate <= 20
+        && isNonNegNum(d.pph23Rate) && d.pph23Rate <= 20
+        && isNonNegNum(d.pph4Ayat2Rate) && d.pph4Ayat2Rate <= 25
+        && (!('nomorAwalKwitansi' in d) || isStr(d.nomorAwalKwitansi, 60))
+        && (!('formatTanggal' in d) || d.formatTanggal in ['id-long', 'id-short', 'iso'])
+        && (!('tampilkanNip' in d) || d.tampilkanNip is bool)
+        && (!('tampilkanLogoKop' in d) || d.tampilkanLogoKop is bool)
+        && (!('ukuranKertas' in d) || d.ukuranKertas in ['A4', 'F4'])
+        && (!('catatanKakiLaporan' in d) || isStr(d.catatanKakiLaporan, 240))
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidErkam(d) {
+      return d.keys().hasAll([
+          'ownerId', 'kodeKegiatan', 'kodeRekening', 'uraianKegiatan', 'komponenBos',
+          'volume', 'hargaSatuan', 'jumlahAnggaran', 'realisasiJumlah', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'ownerId', 'kodeKegiatan', 'kodeRekening', 'uraianKegiatan', 'komponenBos',
+          'subKategori', 'satuan', 'volume', 'hargaSatuan', 'jumlahAnggaran',
+          'realisasiJumlah', 'sumberDana', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(d.ownerId)
+        && isReqStr(d.kodeKegiatan, 40)
+        && isReqStr(d.kodeRekening, 40)
+        && isReqStr(d.uraianKegiatan, 260)
+        && isReqStr(d.komponenBos, 140)
+        && (!('subKategori' in d) || isStr(d.subKategori, 140))
+        && (!('satuan' in d) || isStr(d.satuan, 40))
+        && isNonNegNum(d.volume)
+        && isNonNegNum(d.hargaSatuan)
+        && isNonNegNum(d.jumlahAnggaran)
+        && isNonNegNum(d.realisasiJumlah)
+        && (!('sumberDana' in d) || isStr(d.sumberDana, 80))
+        && d.status in ['belum_terealisasi', 'sebagian', 'selesai']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidKwitansi(d) {
+      return d.keys().hasAll([
+          'ownerId', 'nomorKwitansi', 'tanggal', 'kodeKegiatan', 'komponenBos',
+          'uraian', 'dibayarKepada', 'kategoriPajak', 'jumlahBruto',
+          'ppn', 'pph21', 'pph22', 'pph23', 'pph4Ayat2', 'totalPajak', 'jumlahNetto',
+          'metodeBayar', 'status', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'ownerId', 'nomorKwitansi', 'tanggal', 'kodeKegiatan', 'erkamId', 'komponenBos',
+          'uraian', 'diterimaDari', 'dibayarKepada', 'npwpToko', 'alamatToko',
+          'kategoriPajak', 'jumlahBruto', 'ppn', 'pph21', 'pph22', 'pph23', 'pph4Ayat2',
+          'totalPajak', 'jumlahNetto', 'metodeBayar', 'sumberDana', 'status',
+          'dibuatOleh', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(d.ownerId)
+        && isReqStr(d.nomorKwitansi, 80)
+        && isReqStr(d.tanggal, 20)
+        && isReqStr(d.kodeKegiatan, 40)
+        && (!('erkamId' in d) || isStr(d.erkamId, 128))
+        && isReqStr(d.komponenBos, 140)
+        && isReqStr(d.uraian, 360)
+        && (!('diterimaDari' in d) || isStr(d.diterimaDari, 160))
+        && isReqStr(d.dibayarKepada, 160)
+        && (!('npwpToko' in d) || isStr(d.npwpToko, 40))
+        && (!('alamatToko' in d) || isStr(d.alamatToko, 240))
+        && d.kategoriPajak in [
+          'non_pajak',
+          'barang_ppn_only',
+          'barang_ppn_pph22',
+          'jasa_pph23',
+          'honor_pph21_final5',
+          'honor_pph21_narasumber',
+          'honor_pph21_gol3',
+          'honor_pph21_gol4',
+          'honor_pph21',
+          'sewa_pph4_2',
+          'konstruksi_kecil_pph4_2',
+          'konstruksi_non_kualifikasi_pph4_2',
+          'manual'
+        ]
+        && isNonNegNum(d.jumlahBruto)
+        && isNonNegNum(d.ppn)
+        && isNonNegNum(d.pph21)
+        && isNonNegNum(d.pph22)
+        && isNonNegNum(d.pph23)
+        && isNonNegNum(d.pph4Ayat2)
+        && isNonNegNum(d.totalPajak)
+        && isNonNegNum(d.jumlahNetto)
+        && d.metodeBayar in ['tunai', 'transfer', 'giro']
+        && (!('sumberDana' in d) || isStr(d.sumberDana, 80))
+        && d.status in ['draft', 'lunas', 'terverifikasi']
+        && (!('dibuatOleh' in d) || isStr(d.dibuatOleh, 120))
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidNota(d) {
+      return d.keys().hasAll([
+          'ownerId', 'nomorNota', 'tanggal', 'namaToko', 'items',
+          'subtotal', 'ppn', 'pph', 'totalAkhir', 'status', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'ownerId', 'nomorNota', 'kwitansiId', 'nomorKwitansi', 'tanggal',
+          'namaToko', 'alamatToko', 'teleponToko', 'npwpToko', 'items',
+          'subtotal', 'ppn', 'pph', 'totalAkhir', 'catatan', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(d.ownerId)
+        && isReqStr(d.nomorNota, 80)
+        && (!('kwitansiId' in d) || isStr(d.kwitansiId, 128))
+        && (!('nomorKwitansi' in d) || isStr(d.nomorKwitansi, 80))
+        && isReqStr(d.tanggal, 20)
+        && isReqStr(d.namaToko, 160)
+        && (!('alamatToko' in d) || isStr(d.alamatToko, 240))
+        && (!('teleponToko' in d) || isStr(d.teleponToko, 40))
+        && (!('npwpToko' in d) || isStr(d.npwpToko, 40))
+        && d.items is list
+        && d.items.size() >= 1
+        && d.items.size() <= 40
+        && d.items[0] is map
+        && isNonNegNum(d.subtotal)
+        && isNonNegNum(d.ppn)
+        && isNonNegNum(d.pph)
+        && isNonNegNum(d.totalAkhir)
+        && (!('catatan' in d) || isStr(d.catatan, 240))
+        && d.status in ['valid', 'revisi']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidBku(d) {
+      return d.keys().hasAll([
+          'ownerId', 'tanggal', 'noBukti', 'uraian', 'jenis',
+          'debit', 'kredit', 'metodeKas', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'ownerId', 'tanggal', 'noBukti', 'kodeRekening', 'uraian', 'jenis',
+          'debit', 'kredit', 'metodeKas', 'refKwitansiId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(d.ownerId)
+        && isReqStr(d.tanggal, 20)
+        && isReqStr(d.noBukti, 80)
+        && (!('kodeRekening' in d) || isStr(d.kodeRekening, 60))
+        && isReqStr(d.uraian, 320)
+        && d.jenis in ['penerimaan', 'pengeluaran', 'pajak_pungut', 'pajak_setor', 'tarik_tunai', 'setor_bank']
+        && isNonNegNum(d.debit)
+        && isNonNegNum(d.kredit)
+        && d.metodeKas in ['tunai', 'bank']
+        && (!('refKwitansiId' in d) || isStr(d.refKwitansiId, 128))
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(d) {
+      return d.keys().hasAll([
+          'ownerId', 'actorUid', 'actorEmail', 'actorName', 'actorRole',
+          'action', 'module', 'description', 'createdAt'
+        ])
+        && d.keys().hasOnly([
+          'ownerId', 'actorUid', 'actorEmail', 'actorName', 'actorRole',
+          'action', 'module', 'entityId', 'description', 'createdAt'
+        ])
+        && isValidId(d.ownerId)
+        && isValidId(d.actorUid)
+        && isReqStr(d.actorEmail, 160)
+        && isReqStr(d.actorName, 120)
+        && d.actorRole in ['admin', 'madrasah']
+        && d.action in ['create', 'update', 'delete', 'import', 'export', 'login', 'settings', 'role_change']
+        && isReqStr(d.module, 60)
+        && (!('entityId' in d) || isStr(d.entityId, 128))
+        && isReqStr(d.description, 360)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidNotification(d) {
+      return d.keys().hasAll(['ownerId', 'title', 'message', 'type', 'isRead', 'createdAt'])
+        && d.keys().hasOnly(['ownerId', 'title', 'message', 'type', 'isRead', 'refModule', 'createdAt'])
+        && isValidId(d.ownerId)
+        && isReqStr(d.title, 120)
+        && isReqStr(d.message, 300)
+        && d.type in ['transaksi', 'pajak', 'erkam', 'sistem']
+        && d.isRead is bool
+        && (!('refModule' in d) || isStr(d.refModule, 60))
+        && d.createdAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------
+    // Collection Rules
+    // ------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().role == 'madrasah' && incoming().status == 'active') ||
+          isBootstrappedAdmin()
+        );
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'madrasahName', 'role', 'status', 'updatedAt'])) ||
+          (isOwner(userId) && incoming().role == existing().role && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'madrasahName', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isAdmin()
+        && isValidAdminGrant(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /settings/{ownerId} {
+      allow get: if isValidId(ownerId) && (isOwner(ownerId) || isAdmin());
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(ownerId)
+        && isVerified()
+        && isValidSettings(incoming())
+        && incoming().ownerId == ownerId
+        && (isOwner(ownerId) || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(ownerId)
+        && isVerified()
+        && isValidSettings(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isOwner(ownerId) || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'namaMadrasah', 'statusMadrasah', 'jenjangMadrasah', 'nsm', 'npsn',
+          'alamat', 'kabupaten', 'provinsi', 'namaKepala', 'nipKepala', 'namaBendahara',
+          'nipBendahara', 'logoUrl', 'kopBaris1', 'kopBaris2', 'kopBaris3', 'tahunAnggaran',
+          'tahapBos', 'paguAnggaran', 'ppnRate', 'pph21Rate', 'pph22Rate', 'pph23Rate',
+          'pph4Ayat2Rate', 'nomorAwalKwitansi', 'formatTanggal', 'tampilkanNip',
+          'tampilkanLogoKop', 'ukuranKertas', 'catatanKakiLaporan', 'updatedAt'
+        ]);
+      allow delete: if isValidId(ownerId) && isAdmin();
+    }
+
+    match /erkam/{erkamId} {
+      allow get: if isValidId(erkamId) && (isAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(erkamId)
+        && isVerified()
+        && isValidErkam(incoming())
+        && (incoming().ownerId == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(erkamId)
+        && isVerified()
+        && isValidErkam(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kodeKegiatan', 'kodeRekening', 'uraianKegiatan', 'komponenBos',
+          'subKategori', 'satuan', 'volume', 'hargaSatuan', 'jumlahAnggaran',
+          'realisasiJumlah', 'sumberDana', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(erkamId) && (isAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+    }
+
+    match /kwitansi/{kwitansiId} {
+      allow get: if isValidId(kwitansiId) && (isAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(kwitansiId)
+        && isVerified()
+        && isValidKwitansi(incoming())
+        && (incoming().ownerId == request.auth.uid || isAdmin())
+        && (incoming().status != 'terverifikasi' || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(kwitansiId)
+        && isVerified()
+        && isValidKwitansi(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().ownerId == request.auth.uid && existing().status != 'terverifikasi' && incoming().status != 'terverifikasi')
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nomorKwitansi', 'tanggal', 'kodeKegiatan', 'erkamId', 'komponenBos',
+          'uraian', 'diterimaDari', 'dibayarKepada', 'npwpToko', 'alamatToko',
+          'kategoriPajak', 'jumlahBruto', 'ppn', 'pph21', 'pph22', 'pph23', 'pph4Ayat2',
+          'totalPajak', 'jumlahNetto', 'metodeBayar', 'sumberDana', 'status',
+          'dibuatOleh', 'updatedAt'
+        ]);
+      allow delete: if isValidId(kwitansiId) && (
+        isAdmin() ||
+        (isVerified() && existing().ownerId == request.auth.uid && existing().status != 'terverifikasi')
+      );
+    }
+
+    match /nota/{notaId} {
+      allow get: if isValidId(notaId) && (isAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(notaId)
+        && isVerified()
+        && isValidNota(incoming())
+        && (incoming().ownerId == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(notaId)
+        && isVerified()
+        && isValidNota(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nomorNota', 'kwitansiId', 'nomorKwitansi', 'tanggal',
+          'namaToko', 'alamatToko', 'teleponToko', 'npwpToko', 'items',
+          'subtotal', 'ppn', 'pph', 'totalAkhir', 'catatan', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(notaId) && (isAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+    }
+
+    match /bku/{bkuId} {
+      allow get: if isValidId(bkuId) && (isAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(bkuId)
+        && isVerified()
+        && isValidBku(incoming())
+        && (incoming().ownerId == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(bkuId)
+        && isVerified()
+        && isValidBku(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'tanggal', 'noBukti', 'kodeRekening', 'uraian', 'jenis',
+          'debit', 'kredit', 'metodeKas', 'refKwitansiId', 'updatedAt'
+        ]);
+      allow delete: if isValidId(bkuId) && (isAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && (isAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(logId)
+        && isVerified()
+        && isValidAuditLog(incoming())
+        && incoming().actorUid == request.auth.uid
+        && (incoming().ownerId == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(logId) && isAdmin();
+    }
+
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && (isAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(notifId)
+        && isVerified()
+        && isValidNotification(incoming())
+        && (incoming().ownerId == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(notifId)
+        && isVerified()
+        && isValidNotification(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
+      allow delete: if isValidId(notifId) && (isAdmin() || (isVerified() && existing().ownerId == request.auth.uid));
+    }
+  }
+}
