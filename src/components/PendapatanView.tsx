@@ -4,11 +4,13 @@ import {
   Pencil,
   Plus,
   Printer,
+  RefreshCw,
   Trash2,
   X,
 } from 'lucide-react';
-import type { BkuEntry, KasMetode, MadrasahSettings } from '../types/bos';
+import type { BkuEntry, ErkamItem, KasMetode, MadrasahSettings } from '../types/bos';
 import { formatRupiah, formatTanggalIndo, safeNumber } from '../lib/format';
+import { computeErkamStageTotals } from '../lib/erkamSplit';
 import { KopSurat } from './KopSurat';
 import { PaperSettingsControl } from './PaperSettingsControl';
 import { usePrintSettings } from '../lib/printSettings';
@@ -16,7 +18,9 @@ import type { ConfirmCardOptions } from './ConfirmCard';
 
 interface PendapatanViewProps {
   bku: BkuEntry[];
+  erkam?: ErkamItem[];
   settings: MadrasahSettings;
+  onSyncFromErkam?: (tahun: string) => Promise<void>;
   onCreate: (data: Omit<BkuEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onUpdate: (
     id: string,
@@ -69,7 +73,9 @@ function stripBaseLabel(uraian: string): string {
 
 export function PendapatanView({
   bku,
+  erkam = [],
   settings,
+  onSyncFromErkam,
   onCreate,
   onUpdate,
   onDelete,
@@ -84,6 +90,20 @@ export function PendapatanView({
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<BkuEntry | null>(null);
   const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+
+  const erkamBreakdown = useMemo(() => computeErkamStageTotals(erkam), [erkam]);
+  const targetSyncYear = selectedYear !== 'all' ? selectedYear : defaultYear;
+
+  const handleSyncErkam = async () => {
+    if (!onSyncFromErkam || erkamBreakdown.total <= 0 || syncing) return;
+    setSyncing(true);
+    try {
+      await onSyncFromErkam(targetSyncYear);
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const [form, setForm] = useState({
     tahun: defaultYear,
@@ -299,6 +319,23 @@ export function PendapatanView({
             compact
           />
 
+          {onSyncFromErkam && (
+            <button
+              type="button"
+              disabled={erkamBreakdown.total <= 0 || syncing}
+              onClick={handleSyncErkam}
+              title={
+                erkamBreakdown.total > 0
+                  ? `Sinkronkan Pendapatan BOS Tahap 1 & Tahap 2 Tahun ${targetSyncYear} dari impor e-RKAM`
+                  : 'Impor data e-RKAM terlebih dahulu untuk sinkronisasi otomatis'
+              }
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-sky-900 bg-sky-50 border border-sky-200 rounded-lg hover:bg-sky-100 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              {syncing ? 'Menyinkronkan...' : 'Sinkron e-RKAM'}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => window.print()}
@@ -362,6 +399,37 @@ export function PendapatanView({
           </p>
         </div>
       </div>
+
+      {/* Info Sinkronisasi e-RKAM */}
+      {erkamBreakdown.total > 0 && (
+        <div className="bg-sky-50/70 border border-sky-200 rounded-xl px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3 no-print">
+          <div className="text-xs text-sky-950">
+            <span className="font-semibold">Acuan e-RKAM Aktif:</span>{' '}
+            <span>
+              Tahap 1 <strong className="font-sans tabular-nums">{formatRupiah(erkamBreakdown.tahap1)}</strong>
+            </span>
+            <span className="mx-2 text-sky-400">|</span>
+            <span>
+              Tahap 2 <strong className="font-sans tabular-nums">{formatRupiah(erkamBreakdown.tahap2)}</strong>
+            </span>
+            <span className="mx-2 text-sky-400">|</span>
+            <span>
+              Total <strong className="font-sans tabular-nums">{formatRupiah(erkamBreakdown.total)}</strong>
+            </span>
+          </div>
+          {onSyncFromErkam && (
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={handleSyncErkam}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-900 bg-white border border-sky-300 rounded-lg hover:bg-sky-100 disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              {syncing ? 'Menyinkronkan...' : `Sinkron TA ${targetSyncYear}`}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Ringkasan per Tahun */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden no-print">

@@ -931,7 +931,7 @@ export function parseErkamSheetMatrix(matrix: unknown[][]): ParsedErkamRow[] {
   // 2. Official Kemenag Laporan e-RKAM hierarchical parser
   if (isOfficialErkam && headerRowIdx >= 0) {
     const results: ParsedErkamRow[] = [];
-    let currentSumberDana = 'APBN - BOS Tahap 1';
+    let currentSumberDana = 'APBN - BOS Tahap 1 & 2';
     let currentProgram = '';
     let currentKodeKegiatan = '';
     let currentSubKegiatan = '';
@@ -1019,12 +1019,20 @@ export function parseErkamSheetMatrix(matrix: unknown[][]): ParsedErkamRow[] {
         hargaVal > 0 ? Math.round(hargaVal) : koef.volume > 0 ? Math.round(total / koef.volume) : total;
 
       let resolvedSumber = currentSumberDana;
+      const isFullYearMonthly =
+        /\b(bulan|bln|ob|o\/b|org\/bln|orang\s*\/\s*bulan|orang\s*bulan)\b/i.test(koef.satuan) &&
+        Math.round(koef.volume) >= 12;
+
       if (tahap1Val > 0 && tahap2Val > 0) {
         resolvedSumber = 'APBN - BOS Tahap 1 & 2';
       } else if (tahap2Val > 0 && tahap1Val === 0) {
         resolvedSumber = 'APBN - BOS Tahap 2';
-      } else if (tahap1Val > 0 && !currentSumberDana) {
+      } else if (tahap1Val > 0 && tahap2Val === 0) {
         resolvedSumber = 'APBN - BOS Tahap 1';
+      } else if (isFullYearMonthly) {
+        resolvedSumber = 'APBN - BOS Tahap 1 & 2';
+      } else if (!currentSumberDana) {
+        resolvedSumber = 'APBN - BOS Tahap 1 & 2';
       }
 
       const komponenBos = mapErkamToKomponenBos(cleanedUraian, currentSubKegiatan, currentProgram);
@@ -1114,7 +1122,7 @@ export function parseErkamSheetMatrix(matrix: unknown[][]): ParsedErkamRow[] {
       volume,
       hargaSatuan: resolvedHarga,
       jumlahAnggaran,
-      sumberDana: ((idxSumber >= 0 ? cleanCell(row[idxSumber]) : '') || 'BOS Tahap I').slice(0, 80),
+      sumberDana: ((idxSumber >= 0 ? cleanCell(row[idxSumber]) : '') || 'APBN - BOS Tahap 1 & 2').slice(0, 80),
       koefisienRaw: `${volume} ${satuan}`,
       pajak: idxPajak >= 0 ? Math.round(parseIndoNumber(row[idxPajak])) : 0,
       tahap1: idxT1 >= 0 ? Math.round(parseIndoNumber(row[idxT1])) : 0,

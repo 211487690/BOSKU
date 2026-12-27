@@ -16,7 +16,8 @@ const BULAN_NAMES = [
   'Desember',
 ];
 
-const MONTHLY_UNIT_RE = /^(bulan|bln|ob|orang\s*\/\s*bulan|orang\s*bulan)$/i;
+const MONTHLY_UNIT_RE = /\b(bulan|bln|ob|o\/b|org\/bln|orang\s*\/\s*bulan|orang\s*bulan|org\s*bln)\b/i;
+const HAS_MONTH_NAME_RE = /\b(januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember)\b/i;
 
 export interface AutoKwitansiPayload {
   nomorKwitansi: string;
@@ -112,25 +113,27 @@ export function buildAutoKwitansiPayloads(
     if (totalBudget <= 0) continue;
 
     const unitText = String(item.satuan || '').trim();
-    const volRaw = Math.round(Number(item.volume) || 1);
-    const isMonthly = MONTHLY_UNIT_RE.test(unitText) && volRaw > 1;
+    const volRaw = Math.max(1, Math.round(Number(item.volume) || 1));
+    const isMonthlyUnit = MONTHLY_UNIT_RE.test(unitText);
     const sumberDana = (item.sumberDana || `BOS ${getTahapDisplay(activeTahap)}`).slice(0, 80);
+    const isCombinedStage = /1\s*(&|dan)\s*2|i\s*(&|dan)\s*ii|tahunan|setahun/i.test(sumberDana);
     const startMonthIdx = resolveStartMonthIndex(sumberDana, activeTahap);
     const baseUraian = String(item.uraianKegiatan || 'Belanja Kegiatan BOS').trim();
+    const alreadyHasMonth = HAS_MONTH_NAME_RE.test(baseUraian);
     const kodeKegiatan = (item.kodeKegiatan || '02.01.01').slice(0, 40);
     const komponenBos = (item.komponenBos || '2.1 Kegiatan Rutin (Operasional, ATK, Daya & Jasa, Pemeliharaan)').slice(0, 140);
 
-    if (isMonthly) {
+    if (isMonthlyUnit) {
       const monthsCount = Math.min(12, volRaw);
       const unitHargaRaw = Math.round(Number(item.hargaSatuan) || 0);
       const perMonthDefault =
-        unitHargaRaw > 0 && Math.abs(unitHargaRaw * monthsCount - totalBudget) <= monthsCount
+        monthsCount > 1 && unitHargaRaw > 0 && Math.abs(unitHargaRaw * monthsCount - totalBudget) <= monthsCount
           ? unitHargaRaw
           : Math.round(totalBudget / monthsCount);
       let remaining = totalBudget;
 
       for (let i = 0; i < monthsCount; i += 1) {
-        const monthIdx = (startMonthIdx + i) % 12;
+        const monthIdx = (monthsCount >= 12 ? i : (startMonthIdx + i) % 12);
         const monthNum = String(monthIdx + 1).padStart(2, '0');
         const amount = i === monthsCount - 1 ? Math.max(0, remaining) : Math.min(perMonthDefault, remaining);
         remaining -= amount;
@@ -139,13 +142,25 @@ export function buildAutoKwitansiPayloads(
         const nomorKwitansi = `${prefix}${String(seq).padStart(3, '0')}`.slice(0, 80);
         seq += 1;
 
+        const stageSumberForMonth =
+          isCombinedStage || monthsCount >= 12
+            ? monthIdx < 6
+              ? 'APBN - BOS Tahap 1'
+              : 'APBN - BOS Tahap 2'
+            : sumberDana;
+
+        const uraianWithMonth =
+          monthsCount === 1 && alreadyHasMonth
+            ? baseUraian
+            : `${baseUraian} — Bulan ${BULAN_NAMES[monthIdx]} ${year}`;
+
         results.push({
           nomorKwitansi,
           tanggal: `${year}-${monthNum}-12`,
           kodeKegiatan,
           erkamId: item.id.slice(0, 128),
           komponenBos,
-          uraian: `${baseUraian} — Bulan ${BULAN_NAMES[monthIdx]} ${year}`.slice(0, 360),
+          uraian: uraianWithMonth.slice(0, 360),
           diterimaDari,
           dibayarKepada: 'Penerima (lengkapi)',
           npwpToko: '',
@@ -160,7 +175,7 @@ export function buildAutoKwitansiPayloads(
           totalPajak: 0,
           jumlahNetto: amount,
           metodeBayar: 'transfer',
-          sumberDana,
+          sumberDana: stageSumberForMonth,
           status: 'draft',
           dibuatOleh: author,
         });

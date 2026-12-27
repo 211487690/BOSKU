@@ -84,6 +84,52 @@ export async function saveDocPhotos(notaId: string, photos: DocPhotoItem[]): Pro
   });
 }
 
+export async function deleteDocPhotosByKeys(keys: string[]): Promise<void> {
+  const uniqueKeys = Array.from(new Set(keys.filter(Boolean)));
+  if (uniqueKeys.length === 0) return;
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      uniqueKeys.forEach((key) => {
+        store.delete(key);
+      });
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error || new Error('Gagal menghapus foto dokumentasi.'));
+      };
+    });
+  } catch {
+    // IndexedDB unavailable — ignore gracefully
+  }
+}
+
+export async function clearAllDocPhotos(): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      store.clear();
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error || new Error('Gagal mengosongkan arsip foto dokumentasi.'));
+      };
+    });
+  } catch {
+    // IndexedDB unavailable — ignore gracefully
+  }
+}
+
 /**
  * Compresses an uploaded or pasted image file to a crisp, lightweight JPEG data URL
  * (max edge 1400px, quality 0.82) suitable for A4 printing and fast IndexedDB storage.

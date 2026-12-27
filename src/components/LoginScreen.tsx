@@ -1,16 +1,22 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BookOpen, CheckCircle2, FileSpreadsheet, ShieldCheck, ArrowRight } from 'lucide-react';
 import { DEFAULT_LOGO_URL, LOGIN_ILLUSTRATION_URL } from '../types/bos';
 
 interface LoginScreenProps {
+  logoUrl?: string;
   onGoogleLogin: () => Promise<void>;
   loading: boolean;
   error: string | null;
 }
 
-export function LoginScreen({ onGoogleLogin, loading, error }: LoginScreenProps) {
+export function LoginScreen({ logoUrl, onGoogleLogin, loading, error }: LoginScreenProps) {
   const [heroErr, setHeroErr] = useState(false);
   const [logoErr, setLogoErr] = useState(false);
+  const effectiveLogo = logoUrl?.trim() || DEFAULT_LOGO_URL;
+
+  useEffect(() => {
+    setLogoErr(false);
+  }, [effectiveLogo]);
 
   return (
     <div className="min-h-screen w-full grid grid-cols-1 lg:grid-cols-12 bg-white">
@@ -32,14 +38,14 @@ export function LoginScreen({ onGoogleLogin, loading, error }: LoginScreenProps)
         />
 
         <div className="relative z-10 flex items-center gap-3 text-white">
-          <div className="w-10 h-10 rounded-xl bg-white/10 backdrop-blur-sm border border-white/15 flex items-center justify-center overflow-hidden">
+          <div className="w-10 h-10 rounded-xl bg-white/95 border border-white/25 flex items-center justify-center overflow-hidden p-1">
             {!logoErr ? (
               <img
-                src={DEFAULT_LOGO_URL}
+                src={effectiveLogo}
                 alt="Logo BOSku Berkibar"
                 referrerPolicy="no-referrer"
                 onError={() => setLogoErr(true)}
-                className="w-full h-full object-cover"
+                className="w-full h-full object-contain"
               />
             ) : (
               <BookOpen className="w-5 h-5 text-amber-300" />
@@ -99,14 +105,14 @@ export function LoginScreen({ onGoogleLogin, loading, error }: LoginScreenProps)
 
         <div className="w-full max-w-sm mx-auto my-auto py-8">
           <div className="flex items-center gap-3.5 mb-8">
-            <div className="w-12 h-12 rounded-xl border border-slate-200 bg-slate-50 overflow-hidden shrink-0 flex items-center justify-center">
+            <div className="w-12 h-12 rounded-xl border border-slate-200 bg-white overflow-hidden shrink-0 flex items-center justify-center p-1">
               {!logoErr ? (
                 <img
-                  src={DEFAULT_LOGO_URL}
+                  src={effectiveLogo}
                   alt="Emblem BOSku Berkibar"
                   referrerPolicy="no-referrer"
                   onError={() => setLogoErr(true)}
-                  className="w-full h-full object-contain p-1"
+                  className="w-full h-full object-contain"
                 />
               ) : (
                 <BookOpen className="w-6 h-6 text-emerald-800" />

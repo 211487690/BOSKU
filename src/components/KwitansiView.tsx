@@ -79,6 +79,7 @@ interface KwitansiViewProps {
   onCreate: (data: Omit<KwitansiItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>, syncBku: boolean) => Promise<void>;
   onUpdate: (id: string, data: Partial<Omit<KwitansiItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>) => Promise<void>;
   onDelete: (item: KwitansiItem) => Promise<void>;
+  onBulkDelete?: (items: KwitansiItem[]) => Promise<void>;
   onVerify: (item: KwitansiItem) => Promise<void>;
   missingKwitansiCount?: number;
   onGenerateMissingKwitansi?: () => Promise<void>;
@@ -102,6 +103,7 @@ export function KwitansiView({
   onCreate,
   onUpdate,
   onDelete,
+  onBulkDelete,
   onVerify,
   missingKwitansiCount = 0,
   onGenerateMissingKwitansi,
@@ -120,6 +122,8 @@ export function KwitansiView({
   const [selectedNotaId, setSelectedNotaId] = useState('');
   const [qtyNota, setQtyNota] = useState(1);
   const [selectedMonth, setSelectedMonth] = useState<number>(() => getMonthIndexFromIso(todayIso()));
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkDeleting, setBulkDeleting] = useState(false);
 
   const [form, setForm] = useState({
     nomorKwitansi: `${settings.nomorAwalKwitansi}001`,
@@ -268,6 +272,65 @@ export function KwitansiView({
       })
       .sort((a, b) => b.tanggal.localeCompare(a.tanggal));
   }, [items, search, statusFilter, monthFilter]);
+
+  const deletableFiltered = useMemo(
+    () => filtered.filter((k) => userRole === 'admin' || k.status !== 'terverifikasi'),
+    [filtered, userRole],
+  );
+
+  const selectedItems = useMemo(
+    () => deletableFiltered.filter((k) => selectedIds.has(k.id)),
+    [deletableFiltered, selectedIds],
+  );
+
+  const allFilteredSelected =
+    deletableFiltered.length > 0 && deletableFiltered.every((k) => selectedIds.has(k.id));
+
+  const toggleSelectAll = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        deletableFiltered.forEach((k) => next.delete(k.id));
+      } else {
+        deletableFiltered.forEach((k) => next.add(k.id));
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const confirmBulkDelete = (targets: KwitansiItem[], label: string) => {
+    if (!onBulkDelete || targets.length === 0) return;
+    const totalRp = targets.reduce((s, k) => s + (k.jumlahBruto || 0), 0);
+    onRequestConfirm({
+      title: `Hapus Massal ${targets.length} Kwitansi BOS?`,
+      message: `${label} Seluruh Kwitansi Dana BOS dan arsip foto pada menu Dokumentasi Kwitansi Dana BOS terkait akan dihapus permanen tanpa sisa.`,
+      detail: `${targets.length} kwitansi · Total nilai ${formatRupiah(totalRp)}`,
+      confirmLabel: 'Ya, Hapus Semuanya',
+      variant: 'danger',
+      onConfirm: async () => {
+        setBulkDeleting(true);
+        try {
+          await onBulkDelete(targets);
+          setSelectedIds((prev) => {
+            const next = new Set(prev);
+            targets.forEach((t) => next.delete(t.id));
+            return next;
+          });
+        } finally {
+          setBulkDeleting(false);
+        }
+      },
+    });
+  };
 
   const openCreate = () => {
     const nextNum = String(items.length + 1).padStart(3, '0');
@@ -544,6 +607,24 @@ export function KwitansiView({
             <FileSpreadsheet className="w-3.5 h-3.5" />
             Ekspor Excel
           </button>
+          {onBulkDelete && deletableFiltered.length > 0 && (
+            <button
+              type="button"
+              disabled={bulkDeleting}
+              onClick={() =>
+                confirmBulkDelete(
+                  selectedItems.length > 0 ? selectedItems : deletableFiltered,
+                  selectedItems.length > 0
+                    ? `Menghapus ${selectedItems.length} kwitansi yang dicentang.`
+                    : `Menghapus seluruh ${deletableFiltered.length} kwitansi yang sedang tampil${monthFilter !== 'all' ? ` pada Bulan ${BULAN_LIST[Number(monthFilter)]}` : ''}.`,
+                )
+              }
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-lg hover:bg-rose-100 cursor-pointer whitespace-nowrap disabled:opacity-60"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {selectedItems.length > 0 ? `Hapus (${selectedItems.length})` : 'Hapus Massal'}
+            </button>
+          )}
           <button
             type="button"
             onClick={openCreate}
@@ -606,6 +687,41 @@ export function KwitansiView({
         </div>
       </div>
 
+      {/* Bulk Selection Bar */}
+      {onBulkDelete && selectedItems.length > 0 && (
+        <div className="px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 flex flex-wrap items-center justify-between gap-3 text-xs no-print">
+          <div className="flex items-center gap-2 text-rose-900">
+            <span className="font-semibold">{selectedItems.length} kwitansi dipilih</span>
+            <span className="text-rose-700 font-sans tabular-nums">
+              (Total: {formatRupiah(selectedItems.reduce((s, k) => s + (k.jumlahBruto || 0), 0))})
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="px-3 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+            >
+              Batal Pilih
+            </button>
+            <button
+              type="button"
+              disabled={bulkDeleting}
+              onClick={() =>
+                confirmBulkDelete(
+                  selectedItems,
+                  `Menghapus ${selectedItems.length} Kwitansi Dana BOS yang telah dicentang.`,
+                )
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-white bg-rose-600 rounded-lg hover:bg-rose-700 cursor-pointer disabled:opacity-60"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Hapus Terpilih ({selectedItems.length})
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden no-print">
         {filtered.length === 0 ? (
@@ -617,6 +733,18 @@ export function KwitansiView({
             <table className="w-full text-sm">
               <thead className="bg-slate-50 text-xs text-slate-500 border-b border-slate-200">
                 <tr>
+                  {onBulkDelete && (
+                    <th className="w-10 pl-4 pr-2 py-3 text-center">
+                      <input
+                        type="checkbox"
+                        checked={allFilteredSelected}
+                        disabled={deletableFiltered.length === 0}
+                        onChange={toggleSelectAll}
+                        aria-label="Pilih semua kwitansi"
+                        className="w-4 h-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer disabled:opacity-40"
+                      />
+                    </th>
+                  )}
                   <th className="text-left font-medium px-5 py-3">No. Kwitansi &amp; Uraian</th>
                   <th className="text-left font-medium px-4 py-3 whitespace-nowrap">Tanggal</th>
                   <th className="text-left font-medium px-4 py-3 whitespace-nowrap">Penerima</th>
@@ -628,8 +756,27 @@ export function KwitansiView({
               <tbody className="divide-y divide-slate-100">
                 {filtered.map((k) => {
                   const locked = k.status === 'terverifikasi' && userRole !== 'admin';
+                  const isChecked = !locked && selectedIds.has(k.id);
                   return (
-                    <tr key={k.id} className="hover:bg-slate-50/70 transition-colors">
+                    <tr
+                      key={k.id}
+                      className={`transition-colors ${
+                        isChecked ? 'bg-rose-50/40' : 'hover:bg-slate-50/70'
+                      }`}
+                    >
+                      {onBulkDelete && (
+                        <td className="w-10 pl-4 pr-2 py-3.5 text-center">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            disabled={locked}
+                            onChange={() => toggleSelectOne(k.id)}
+                            aria-label={`Pilih kwitansi ${k.nomorKwitansi}`}
+                            title={locked ? 'Kwitansi terverifikasi tidak dapat dihapus' : `Pilih ${k.nomorKwitansi}`}
+                            className="w-4 h-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                          />
+                        </td>
+                      )}
                       <td className="px-5 py-3.5 max-w-sm">
                         <p className="font-medium text-slate-900 line-clamp-1">{k.uraian}</p>
                         <p className="text-xs text-slate-500 font-mono mt-0.5">

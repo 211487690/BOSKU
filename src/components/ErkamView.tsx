@@ -145,9 +145,9 @@ export function ErkamView({
     const totalRp = targets.reduce((s, it) => s + (it.jumlahAnggaran || 0), 0);
     onRequestConfirm({
       title: `Hapus Massal ${targets.length} Item ERKAM?`,
-      message: `${label} Semua item yang dipilih akan dihapus permanen dari daftar rencana ERKAM.`,
+      message: `${label} Semua item yang dipilih beserta seluruh Kwitansi Dana BOS dan Dokumentasi Kwitansi terkait akan ikut dihapus permanen tanpa sisa.`,
       detail: `${targets.length} item · Total anggaran ${formatRupiah(totalRp)}`,
-      confirmLabel: `Ya, Hapus ${targets.length} Item`,
+      confirmLabel: `Ya, Hapus Semuanya`,
       variant: 'danger',
       onConfirm: async () => {
         setBulkDeleting(true);

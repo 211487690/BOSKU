@@ -9,55 +9,47 @@ import type {
 import { formatRupiah, formatTanggalIndo, getTahapDisplay, todayIso } from '../lib/format';
 import { exportExcelWorkbook, exportRekapPdf } from '../lib/exports';
 import { usePrintSettings } from '../lib/printSettings';
+import { computeErkamStageTotals, getErkamItemAmountForTahap } from '../lib/erkamSplit';
 import { KopSurat } from './KopSurat';
 import { PaperSettingsControl } from './PaperSettingsControl';
 
 interface LaporanViewProps {
   settings: MadrasahSettings;
   erkam: ErkamItem[];
+  allErkam?: ErkamItem[];
   kwitansi: KwitansiItem[];
   bku: BkuEntry[];
   onLogExport: (format: string) => void;
 }
 
-function getErkamAnggaranPerTahap(item: ErkamItem, tahapLabel: string): number {
-  const raw = item.jumlahAnggaran || 0;
-  const src = String(item.sumberDana ?? '').toLowerCase().trim();
-  const isExplicitlyCombined =
-    src.includes('i & ii') ||
-    src.includes('1 & 2') ||
-    src.includes('1 dan 2') ||
-    src.includes('tahunan');
-  const hasExplicitSingleStage =
-    src.includes('tahap 1') ||
-    src.includes('tahap 2') ||
-    src.includes('tahap i') ||
-    src.includes('tahap ii') ||
-    src.includes('triwulan i') ||
-    src.includes('triwulan ii') ||
-    src.includes('triwulan iii') ||
-    src.includes('triwulan iv') ||
-    src.includes('triwulan 1') ||
-    src.includes('triwulan 2') ||
-    src.includes('triwulan 3') ||
-    src.includes('triwulan 4');
-
-  if (isExplicitlyCombined || !hasExplicitSingleStage) {
-    return tahapLabel === 'Tahap 2' ? Math.floor(raw / 2) : Math.ceil(raw / 2);
-  }
-  return raw;
-}
-
-export function LaporanView({ settings, erkam, kwitansi, bku, onLogExport }: LaporanViewProps) {
+export function LaporanView({
+  settings,
+  erkam,
+  allErkam,
+  kwitansi,
+  bku,
+  onLogExport,
+}: LaporanViewProps) {
   const tahapLabel = getTahapDisplay(settings.tahapBos);
+  const tahapKey: 'Tahap 1' | 'Tahap 2' = tahapLabel === 'Tahap 2' ? 'Tahap 2' : 'Tahap 1';
   const { printSettings, setPaperSize, setOrientation } = usePrintSettings(settings.ukuranKertas);
+
+  const sourceErkam = useMemo(
+    () => (allErkam && allErkam.length > 0 ? allErkam : erkam),
+    [allErkam, erkam],
+  );
+
+  const stageBreakdown = useMemo(
+    () => computeErkamStageTotals(sourceErkam),
+    [sourceErkam],
+  );
 
   const rekapKomponen = useMemo(() => {
     const map = new Map<string, { komponen: string; anggaran: number; realisasi: number }>();
-    erkam.forEach((e) => {
+    sourceErkam.forEach((e) => {
       const k = e.komponenBos || 'Lainnya';
       const cur = map.get(k) ?? { komponen: k, anggaran: 0, realisasi: 0 };
-      cur.anggaran += getErkamAnggaranPerTahap(e, tahapLabel);
+      cur.anggaran += getErkamItemAmountForTahap(e, tahapKey, stageBreakdown.splitEvenly);
       map.set(k, cur);
     });
     kwitansi.forEach((kw) => {
@@ -66,12 +58,14 @@ export function LaporanView({ settings, erkam, kwitansi, bku, onLogExport }: Lap
       cur.realisasi += kw.jumlahBruto || 0;
       map.set(k, cur);
     });
-    return Array.from(map.values()).map((r) => ({
-      ...r,
-      sisa: Math.max(0, r.anggaran - r.realisasi),
-      persen: r.anggaran > 0 ? Math.min(100, (r.realisasi / r.anggaran) * 100) : 0,
-    }));
-  }, [erkam, kwitansi, tahapLabel]);
+    return Array.from(map.values())
+      .filter((r) => r.anggaran > 0 || r.realisasi > 0)
+      .map((r) => ({
+        ...r,
+        sisa: Math.max(0, r.anggaran - r.realisasi),
+        persen: r.anggaran > 0 ? Math.min(100, (r.realisasi / r.anggaran) * 100) : 0,
+      }));
+  }, [sourceErkam, kwitansi, tahapKey, stageBreakdown.splitEvenly]);
 
   const totals = useMemo(() => {
     const pagu = rekapKomponen.reduce((s, r) => s + r.anggaran, 0);

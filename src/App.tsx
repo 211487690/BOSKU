@@ -78,6 +78,8 @@ import {
   type ActiveTahap,
 } from './lib/format';
 import { buildAutoKwitansiPayloads, getNextKwitansiSeq } from './lib/autoKwitansi';
+import { computeErkamStageTotals } from './lib/erkamSplit';
+import { clearAllDocPhotos, deleteDocPhotosByKeys } from './lib/docPhotosDb';
 import { loadPenerimaList, savePenerimaList } from './lib/penerimaStore';
 import type { ParsedErkamRow } from './lib/exports';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -102,6 +104,29 @@ interface ToastMessage {
   title: string;
   message: string;
   variant: 'emerald' | 'amber' | 'rose';
+}
+
+const CACHED_LOGO_STORAGE_KEY = 'bosku_cached_logo_url';
+
+function readCachedLogoUrl(): string {
+  try {
+    return window.localStorage.getItem(CACHED_LOGO_STORAGE_KEY)?.trim() || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeCachedLogoUrl(url?: string | null): void {
+  try {
+    const clean = (url || '').trim();
+    if (clean) {
+      window.localStorage.setItem(CACHED_LOGO_STORAGE_KEY, clean);
+    } else {
+      window.localStorage.removeItem(CACHED_LOGO_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage write errors
+  }
 }
 
 const NAV_ITEMS: { id: NavTab; label: string; icon: typeof LayoutDashboard; group: 'utama' | 'panduan' | 'kontrol' }[] = [
@@ -337,6 +362,8 @@ function BoskuApp() {
         (snap) => {
           if (snap.exists()) {
             const d = snap.data() as Partial<MadrasahSettings>;
+            const mergedLogo = (d.logoUrl ?? '').trim();
+            if (mergedLogo) writeCachedLogoUrl(mergedLogo);
             setSettings({
               ...DEFAULT_SETTINGS(uid),
               ...d,
@@ -664,11 +691,29 @@ function BoskuApp() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const code = (err as { code?: string })?.code;
+      const code = (err as { code?: string })?.code ?? '';
+      console.error('Google Sign-In error:', code, err);
+      const host = window.location.hostname;
       if (code === 'auth/popup-closed-by-user') {
-        setLoginError('Jendela login Google ditutup sebelum selesai.');
+        setLoginError('Jendela login Google ditutup sebelum proses selesai.');
+      } else if (code === 'auth/cancelled-popup-request') {
+        setLoginError('Permintaan login sebelumnya dibatalkan. Silakan klik tombol Masuk sekali saja dan tunggu jendela Google muncul.');
+      } else if (code === 'auth/popup-blocked') {
+        setLoginError('Pop-up login diblokir oleh browser. Izinkan pop-up untuk situs ini pada ikon di bilah alamat browser, lalu coba lagi.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setLoginError(
+          `Domain "${host}" belum terdaftar di Authorized domains Firebase. Buka Firebase Console (project extended-nature-271nt) → Authentication → Settings → Authorized domains, lalu tambahkan "${host}".`,
+        );
+      } else if (code === 'auth/operation-not-allowed') {
+        setLoginError('Metode login Google belum diaktifkan di Firebase Console (Authentication → Sign-in method → Google).');
+      } else if (code === 'auth/network-request-failed') {
+        setLoginError('Koneksi ke server autentikasi Google gagal. Periksa koneksi internet, VPN, atau firewall jaringan Anda.');
+      } else if (code === 'auth/web-storage-unsupported') {
+        setLoginError('Browser memblokir cookie/penyimpanan pihak ketiga. Izinkan cookie untuk situs ini atau buka langsung di tab baru.');
       } else {
-        setLoginError('Gagal masuk dengan Google. Pastikan pop-up diizinkan dan koneksi internet stabil.');
+        setLoginError(
+          `Gagal masuk dengan Google${code ? ` (${code})` : ''}. Pastikan pop-up diizinkan, domain sudah terdaftar di Firebase, dan koneksi internet stabil.`,
+        );
       }
     } finally {
       setLoginLoading(false);
@@ -841,26 +886,219 @@ function BoskuApp() {
   const handleBulkDeleteErkam = async (itemsToDelete: ErkamItem[]) => {
     if (!user || itemsToDelete.length === 0) return;
     const CHUNK_SIZE = 350;
+
+    const deletedErkamIds = new Set(itemsToDelete.map((it) => it.id));
+    const deletedKodeSet = new Set(
+      itemsToDelete.map((it) => (it.kodeKegiatan || '').trim()).filter(Boolean),
+    );
+    const remainingErkam = erkam.filter((it) => !deletedErkamIds.has(it.id));
+    const remainingErkamIds = new Set(remainingErkam.map((it) => it.id));
+    const remainingKodeSet = new Set(
+      remainingErkam.map((it) => (it.kodeKegiatan || '').trim()).filter(Boolean),
+    );
+    const deletingAllErkam = remainingErkam.length === 0;
+
+    // Identify every Kwitansi Dana BOS (which powers Dokumentasi Kwitansi Dana BOS 1:1)
+    // that belongs to the deleted ERKAM items or is orphaned.
+    const matchedKwitansi = deletingAllErkam
+      ? kwitansi
+      : kwitansi.filter((kw) => {
+          const erkId = (kw.erkamId || '').trim();
+          if (erkId) {
+            // Linked to deleted ERKAM OR orphaned from an already-deleted ERKAM
+            return deletedErkamIds.has(erkId) || !remainingErkamIds.has(erkId);
+          }
+          const kode = (kw.kodeKegiatan || '').trim();
+          return Boolean(kode) && deletedKodeSet.has(kode) && !remainingKodeSet.has(kode);
+        });
+
+    const deletableKwitansi = matchedKwitansi.filter(
+      (kw) => userRole === 'admin' || kw.status !== 'terverifikasi',
+    );
+    const skippedLockedCount = matchedKwitansi.length - deletableKwitansi.length;
+
+    const deleteRefs: Array<{ col: 'erkam' | 'kwitansi'; id: string }> = [
+      ...itemsToDelete.map((it) => ({ col: 'erkam' as const, id: it.id })),
+      ...deletableKwitansi.map((kw) => ({ col: 'kwitansi' as const, id: kw.id })),
+    ];
+
     try {
-      for (let i = 0; i < itemsToDelete.length; i += CHUNK_SIZE) {
-        const chunk = itemsToDelete.slice(i, i + CHUNK_SIZE);
+      for (let i = 0; i < deleteRefs.length; i += CHUNK_SIZE) {
+        const chunk = deleteRefs.slice(i, i + CHUNK_SIZE);
         const batch = writeBatch(db);
-        chunk.forEach((it) => {
-          batch.delete(doc(db, 'erkam', it.id));
+        chunk.forEach((ref) => {
+          batch.delete(doc(db, ref.col, ref.id));
         });
         await batch.commit();
       }
+
+      // Clean up Dokumentasi Kwitansi Dana BOS photos stored in IndexedDB so zero photos linger
+      if (deletingAllErkam && skippedLockedCount === 0) {
+        await clearAllDocPhotos();
+      } else if (deletableKwitansi.length > 0) {
+        const deletedKwIds = new Set(deletableKwitansi.map((kw) => kw.id));
+        const deletedKwNomors = new Set(
+          deletableKwitansi
+            .map((kw) => (kw.nomorKwitansi || '').trim().toLowerCase())
+            .filter(Boolean),
+        );
+        const photoKeys: string[] = [];
+        deletableKwitansi.forEach((kw) => {
+          photoKeys.push(`kwt_${kw.id}`);
+        });
+        nota.forEach((n) => {
+          const normNomor = (n.nomorKwitansi || '').trim().toLowerCase();
+          if (
+            (n.kwitansiId && deletedKwIds.has(n.kwitansiId)) ||
+            (normNomor && deletedKwNomors.has(normNomor))
+          ) {
+            photoKeys.push(n.id);
+          }
+        });
+        await deleteDocPhotosByKeys(photoKeys);
+      }
+
+      const detailNote =
+        deletableKwitansi.length > 0
+          ? ` beserta ${deletableKwitansi.length} Kwitansi Dana BOS & Dokumentasi Kwitansi terkait`
+          : '';
+      const lockedNote =
+        skippedLockedCount > 0
+          ? ` (${skippedLockedCount} kwitansi terverifikasi tidak dihapus karena terkunci)`
+          : '';
+
       await writeAudit(
         'delete',
         'ERKAM',
         'bulk_delete',
-        `Menghapus massal ${itemsToDelete.length} item rencana ERKAM (${getTahapDisplay(activeTahap)}).`,
+        `Menghapus massal ${itemsToDelete.length} item rencana ERKAM${detailNote}${lockedNote} (${getTahapDisplay(activeTahap)}).`,
       );
-      showToast('Hapus Massal Berhasil', `${itemsToDelete.length} item ERKAM telah dihapus.`, 'amber');
+      showToast(
+        'Hapus Massal Berhasil',
+        `${itemsToDelete.length} item ERKAM${detailNote} telah dihapus bersih.${lockedNote}`,
+        'amber',
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, 'erkam_bulk_delete');
     }
   };
+
+  const syncPendapatanFromErkam = useCallback(
+    async (
+      erkamSource: Array<Pick<ErkamItem, 'jumlahAnggaran' | 'sumberDana'>>,
+      targetYear?: string,
+    ): Promise<{ tahap1: number; tahap2: number; count: number; year: string }> => {
+      const year =
+        targetYear && /^\d{4}$/.test(targetYear)
+          ? targetYear
+          : /^\d{4}$/.test(effectiveSettings.tahunAnggaran)
+            ? effectiveSettings.tahunAnggaran
+            : String(new Date().getFullYear());
+      if (!user) return { tahap1: 0, tahap2: 0, count: 0, year };
+
+      const breakdown = computeErkamStageTotals(erkamSource);
+      const stages: Array<{
+        key: 't1' | 't2';
+        label: 'Tahap 1' | 'Tahap 2';
+        amount: number;
+        tanggal: string;
+        noBukti: string;
+      }> = [
+        {
+          key: 't1',
+          label: 'Tahap 1',
+          amount: breakdown.tahap1,
+          tanggal: `${year}-01-15`,
+          noBukti: `BKM/BOS/${year}/T1-ERKAM`,
+        },
+        {
+          key: 't2',
+          label: 'Tahap 2',
+          amount: breakdown.tahap2,
+          tanggal: `${year}-07-15`,
+          noBukti: `BKM/BOS/${year}/T2-ERKAM`,
+        },
+      ];
+
+      let count = 0;
+      const uidPart = user.uid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 16) || 'usr';
+
+      for (const st of stages) {
+        if (st.amount <= 0) continue;
+        const docId = `bkm_sync_${uidPart}_${year}_${st.key}`;
+        const existing = bku.find((b) => b.id === docId || b.noBukti === st.noBukti);
+        const uraian = `Penerimaan Dana BOS ${st.label} Tahun ${year} — Sinkronisasi e-RKAM`.slice(
+          0,
+          320,
+        );
+        const payload = {
+          tanggal: st.tanggal,
+          noBukti: st.noBukti,
+          kodeRekening: '4.2.01',
+          uraian,
+          jenis: 'penerimaan' as const,
+          debit: Math.round(st.amount),
+          kredit: 0,
+          metodeKas: 'bank' as const,
+          refKwitansiId: '',
+        };
+
+        if (existing) {
+          await updateDoc(doc(db, 'bku', existing.id), {
+            ...payload,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(doc(db, 'bku', docId), {
+            ownerId: user.uid,
+            ...payload,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        count += 1;
+      }
+
+      return { tahap1: breakdown.tahap1, tahap2: breakdown.tahap2, count, year };
+    },
+    [bku, effectiveSettings.tahunAnggaran, user],
+  );
+
+  const handleSyncPendapatanFromErkam = useCallback(
+    async (tahun: string) => {
+      if (!user) return;
+      try {
+        const res = await syncPendapatanFromErkam(erkam, tahun);
+        if (res.count === 0) {
+          showToast(
+            'Data e-RKAM Kosong',
+            'Impor berkas e-RKAM terlebih dahulu agar Pendapatan BOS Tahap 1 & 2 dapat disinkronkan.',
+            'amber',
+          );
+          return;
+        }
+        await writeAudit(
+          'update',
+          'Pendapatan BOS',
+          `sync_${res.year}`,
+          `Sinkronisasi Pendapatan BOS TA ${res.year} dari e-RKAM (Tahap 1: ${formatRupiah(res.tahap1)}, Tahap 2: ${formatRupiah(res.tahap2)}).`,
+        );
+        showToast(
+          'Pendapatan BOS Tersinkron',
+          `TA ${res.year} — Tahap 1: ${formatRupiah(res.tahap1)} · Tahap 2: ${formatRupiah(res.tahap2)}.`,
+          'emerald',
+        );
+      } catch (err) {
+        showToast(
+          'Sinkronisasi Gagal',
+          'Tidak dapat menyinkronkan Pendapatan BOS dari e-RKAM. Silakan coba lagi.',
+          'rose',
+        );
+        handleFirestoreError(err, OperationType.WRITE, 'bku_sync_erkam');
+      }
+    },
+    [erkam, showToast, syncPendapatanFromErkam, user, writeAudit],
+  );
 
   const handleImportErkamBatch = async (rows: ParsedErkamRow[]) => {
     if (!user || rows.length === 0) return;
@@ -932,23 +1170,39 @@ function BoskuApp() {
         console.error('Auto kwitansi generation failed after ERKAM import:', kwitErr);
       }
 
+      let syncedIncome: { tahap1: number; tahap2: number; count: number; year: string } | null =
+        null;
+      try {
+        syncedIncome = await syncPendapatanFromErkam(
+          [...erkam, ...createdErkamEntries],
+          effectiveSettings.tahunAnggaran,
+        );
+      } catch (syncErr) {
+        console.error('Auto Pendapatan BOS sync failed after ERKAM import:', syncErr);
+      }
+
+      const incomeNote =
+        syncedIncome && syncedIncome.count > 0
+          ? ` Pendapatan BOS TA ${syncedIncome.year} otomatis disinkronkan (T1: ${formatRupiah(syncedIncome.tahap1)}, T2: ${formatRupiah(syncedIncome.tahap2)}).`
+          : '';
+
       await writeAudit(
         'import',
         'ERKAM',
         'batch',
-        `Mengimpor ${rows.length} baris Laporan e-RKAM & otomatis membuat ${autoCount} draft Kwitansi Dana BOS.`,
+        `Mengimpor ${rows.length} baris Laporan e-RKAM & otomatis membuat ${autoCount} draft Kwitansi Dana BOS.${incomeNote}`,
       );
       if (autoCount > 0) {
         await pushNotif(
           'Impor e-RKAM & Kwitansi Otomatis',
-          `${rows.length} item e-RKAM diimpor dan ${autoCount} draft kwitansi (per bulan/nota) otomatis dibuat.`,
+          `${rows.length} item e-RKAM diimpor dan ${autoCount} draft kwitansi (per bulan/nota) otomatis dibuat.${incomeNote}`,
           'erkam',
           'erkam',
         );
       } else {
         await pushNotif(
           'Impor e-RKAM Berhasil',
-          `${rows.length} item rencana e-RKAM berhasil disimpan ke database.`,
+          `${rows.length} item rencana e-RKAM berhasil disimpan ke database.${incomeNote}`,
           'erkam',
           'erkam',
         );
@@ -1099,10 +1353,88 @@ function BoskuApp() {
   const handleDeleteKwitansi = async (item: KwitansiItem) => {
     try {
       await deleteDoc(doc(db, 'kwitansi', item.id));
+      await deleteDocPhotosByKeys([`kwt_${item.id}`]);
       await writeAudit('delete', 'Kwitansi', item.id, `Menghapus kwitansi ${item.nomorKwitansi} (${formatRupiah(item.jumlahBruto)}).`, item.ownerId);
-      showToast('Kwitansi Dihapus', `${item.nomorKwitansi} telah dihapus.`, 'amber');
+      showToast('Kwitansi Dihapus', `${item.nomorKwitansi} dan dokumentasinya telah dihapus.`, 'amber');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `kwitansi/${item.id}`);
+    }
+  };
+
+  const handleBulkDeleteKwitansi = async (itemsToDelete: KwitansiItem[]) => {
+    if (!user || itemsToDelete.length === 0) return;
+    const CHUNK_SIZE = 350;
+
+    const deletable = itemsToDelete.filter(
+      (kw) => userRole === 'admin' || kw.status !== 'terverifikasi',
+    );
+    const skippedLockedCount = itemsToDelete.length - deletable.length;
+
+    if (deletable.length === 0) {
+      showToast(
+        'Tidak Ada yang Dapat Dihapus',
+        'Kwitansi yang dipilih berstatus terverifikasi dan terkunci oleh Administrator.',
+        'amber',
+      );
+      return;
+    }
+
+    const deletedIds = new Set(deletable.map((kw) => kw.id));
+    const remainingKwitansi = kwitansi.filter((kw) => !deletedIds.has(kw.id));
+    const deletingAll = remainingKwitansi.length === 0;
+
+    try {
+      for (let i = 0; i < deletable.length; i += CHUNK_SIZE) {
+        const chunk = deletable.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((kw) => {
+          batch.delete(doc(db, 'kwitansi', kw.id));
+        });
+        await batch.commit();
+      }
+
+      // Clean up Dokumentasi Kwitansi Dana BOS photos stored in IndexedDB
+      if (deletingAll && skippedLockedCount === 0) {
+        await clearAllDocPhotos();
+      } else {
+        const deletedNomors = new Set(
+          deletable
+            .map((kw) => (kw.nomorKwitansi || '').trim().toLowerCase())
+            .filter(Boolean),
+        );
+        const photoKeys: string[] = [];
+        deletable.forEach((kw) => {
+          photoKeys.push(`kwt_${kw.id}`);
+        });
+        nota.forEach((n) => {
+          const normNomor = (n.nomorKwitansi || '').trim().toLowerCase();
+          if (
+            (n.kwitansiId && deletedIds.has(n.kwitansiId)) ||
+            (normNomor && deletedNomors.has(normNomor))
+          ) {
+            photoKeys.push(n.id);
+          }
+        });
+        await deleteDocPhotosByKeys(photoKeys);
+      }
+
+      const lockedNote =
+        skippedLockedCount > 0
+          ? ` (${skippedLockedCount} kwitansi terverifikasi tidak dihapus karena terkunci)`
+          : '';
+      await writeAudit(
+        'delete',
+        'Kwitansi',
+        'bulk_delete',
+        `Menghapus massal ${deletable.length} Kwitansi Dana BOS beserta Dokumentasi Kwitansi terkait${lockedNote} (${getTahapDisplay(activeTahap)}).`,
+      );
+      showToast(
+        'Hapus Massal Berhasil',
+        `${deletable.length} Kwitansi Dana BOS dan dokumentasinya telah dihapus bersih.${lockedNote}`,
+        'amber',
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'kwitansi_bulk_delete');
     }
   };
 
@@ -1231,6 +1563,7 @@ function BoskuApp() {
         ...next,
         updatedAt: serverTimestamp(),
       });
+      writeCachedLogoUrl(next.logoUrl);
       // Sync madrasahName in user profile for admin directory clarity
       await updateDoc(doc(db, 'users', user.uid), {
         madrasahName: next.namaMadrasah.slice(0, 160),
@@ -1328,6 +1661,7 @@ function BoskuApp() {
   if (!user || !user.emailVerified) {
     return (
       <LoginScreen
+        logoUrl={readCachedLogoUrl()}
         onGoogleLogin={handleGoogleLogin}
         loading={loginLoading}
         error={loginError}
@@ -1682,7 +2016,9 @@ function BoskuApp() {
           {activeTab === 'pendapatan' && (
             <PendapatanView
               bku={bku}
+              erkam={erkam}
               settings={effectiveSettings}
+              onSyncFromErkam={handleSyncPendapatanFromErkam}
               onCreate={handleCreateBku}
               onUpdate={handleUpdateBku}
               onDelete={handleDeleteBku}
@@ -1727,6 +2063,7 @@ function BoskuApp() {
               onCreate={handleCreateKwitansi}
               onUpdate={handleUpdateKwitansi}
               onDelete={handleDeleteKwitansi}
+              onBulkDelete={handleBulkDeleteKwitansi}
               onVerify={handleVerifyKwitansi}
               missingKwitansiCount={missingKwitansiErkam.length}
               onGenerateMissingKwitansi={handleGenerateMissingKwitansi}
@@ -1768,6 +2105,8 @@ function BoskuApp() {
               notaList={filteredNota}
               kwitansiList={filteredKwitansi}
               settings={effectiveSettings}
+              userRole={userRole}
+              onBulkDeleteKwitansi={handleBulkDeleteKwitansi}
               onRequestConfirm={requestConfirm}
             />
           )}
@@ -1787,6 +2126,7 @@ function BoskuApp() {
             <LaporanView
               settings={effectiveSettings}
               erkam={filteredErkam}
+              allErkam={erkam}
               kwitansi={filteredKwitansi}
               bku={filteredBku}
               onLogExport={(format) => {
