@@ -54,6 +54,7 @@ export type NavTab =
   | 'panduan'
   | 'audit'
   | 'users'
+  | 'backup'
   | 'settings';
 
 export type PenerimaKategori = 'toko' | 'guru' | 'tendik' | 'tukang' | 'jasa' | 'lainnya';

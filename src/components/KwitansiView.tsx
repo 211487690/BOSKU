@@ -143,7 +143,7 @@ export function KwitansiView({
     manualPph22: 0,
     manualPph23: 0,
     manualPph4Ayat2: 0,
-    metodeBayar: 'transfer' as PaymentMethod,
+    metodeBayar: 'tunai' as PaymentMethod,
     sumberDana: `BOS ${getTahapDisplay(settings.tahapBos)}`,
     status: 'lunas' as KwitansiStatus,
   });
@@ -189,7 +189,7 @@ export function KwitansiView({
       manualPph22: 0,
       manualPph23: 0,
       manualPph4Ayat2: 0,
-      metodeBayar: 'transfer',
+      metodeBayar: 'tunai',
       sumberDana: prefillErkam.sumberDana || `BOS ${getTahapDisplay(settings.tahapBos)}`,
       status: 'lunas',
     });

@@ -10,6 +10,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -27,6 +28,7 @@ import {
   Camera,
   Check,
   Contact,
+  DatabaseBackup,
   FileBarChart2,
   FileSpreadsheet,
   FileText,
@@ -79,7 +81,14 @@ import {
 } from './lib/format';
 import { buildAutoKwitansiPayloads, getNextKwitansiSeq } from './lib/autoKwitansi';
 import { computeErkamStageTotals } from './lib/erkamSplit';
-import { clearAllDocPhotos, deleteDocPhotosByKeys } from './lib/docPhotosDb';
+import { clearAllDocPhotos, deleteDocPhotosByKeys, getAllDocPhotos, saveDocPhotos } from './lib/docPhotosDb';
+import {
+  buildBackupPayload,
+  downloadBackupJson,
+  type BackupPayloadV1,
+  type ResetOptions,
+  type RestoreOptions,
+} from './lib/backup';
 import { loadPenerimaList, savePenerimaList } from './lib/penerimaStore';
 import type { ParsedErkamRow } from './lib/exports';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -97,6 +106,7 @@ import { BkuView } from './components/BkuView';
 import { LaporanView } from './components/LaporanView';
 import { PanduanView } from './components/PanduanView';
 import { AuditUsersView } from './components/AuditUsersView';
+import { BackupRestoreView } from './components/BackupRestoreView';
 import { SettingsView } from './components/SettingsView';
 
 interface ToastMessage {
@@ -142,6 +152,7 @@ const NAV_ITEMS: { id: NavTab; label: string; icon: typeof LayoutDashboard; grou
   { id: 'panduan', label: 'Panduan Juknis BOS', icon: ShieldAlert, group: 'panduan' },
   { id: 'audit', label: 'Log Aktivitas', icon: History, group: 'kontrol' },
   { id: 'users', label: 'Manajemen User', icon: Users, group: 'kontrol' },
+  { id: 'backup', label: 'Backup & Restore', icon: DatabaseBackup, group: 'kontrol' },
   { id: 'settings', label: 'Kustomisasi', icon: Settings, group: 'kontrol' },
 ];
 
@@ -1631,6 +1642,410 @@ function BoskuApp() {
     }
   };
 
+  // ---- BACKUP, RESTORE & RESET DATA ----
+  const handleBackupData = async (opts: { includeSettings: boolean; includeDocPhotos: boolean }) => {
+    if (!user) return;
+    try {
+      const uid = user.uid;
+      const fetchOwned = async <T extends { id: string }>(colName: string, fallback: T[]): Promise<T[]> => {
+        const snap = await getDocs(query(collection(db, colName), where('ownerId', '==', uid)));
+        const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<T, 'id'>) })) as T[];
+        if (rows.length === 0 && userRole === 'admin' && fallback.length > 0) {
+          return fallback;
+        }
+        return rows;
+      };
+
+      const [erkamRows, kwitansiRows, notaRows, bkuRows, docPhotos] = await Promise.all([
+        fetchOwned<ErkamItem>('erkam', erkam),
+        fetchOwned<KwitansiItem>('kwitansi', kwitansi),
+        fetchOwned<NotaItem>('nota', nota),
+        fetchOwned<BkuEntry>('bku', bku),
+        opts.includeDocPhotos ? getAllDocPhotos() : Promise.resolve({}),
+      ]);
+
+      const payload = buildBackupPayload({
+        sourceUid: uid,
+        sourceEmail: user.email || '',
+        settings: effectiveSettings,
+        erkam: erkamRows,
+        kwitansi: kwitansiRows,
+        nota: notaRows,
+        bku: bkuRows,
+        penerima: penerimaList,
+        docPhotos,
+        includeSettings: opts.includeSettings,
+        includeDocPhotos: opts.includeDocPhotos,
+      });
+
+      const fileName = downloadBackupJson(payload);
+      await writeAudit(
+        'export',
+        'Backup Data',
+        uid,
+        `Mengunduh backup ${fileName} (ERKAM: ${payload.counts.erkam}, Kwitansi: ${payload.counts.kwitansi}, Nota: ${payload.counts.nota}, BKU: ${payload.counts.bku}, Foto: ${payload.counts.docPhotosTotal}).`,
+      );
+      showToast(
+        'Backup Berhasil Diunduh',
+        `${fileName} (${payload.counts.erkam} ERKAM · ${payload.counts.kwitansi} Kwitansi · ${payload.counts.docPhotosTotal} Foto).`,
+        'emerald',
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal membuat file backup.';
+      showToast('Backup Gagal', msg, 'rose');
+    }
+  };
+
+  const handleRestoreBackup = async (
+    payload: BackupPayloadV1,
+    opts: RestoreOptions,
+    onProgress: (text: string) => void,
+  ) => {
+    if (!user) return;
+    const uid = user.uid;
+    const CHUNK_SIZE = 300;
+    const isAdmin = userRole === 'admin';
+
+    try {
+      let skippedLocked = 0;
+
+      // Track existing document ownership for this account so updates satisfy firestore.rules
+      const fetchOwnedIds = async (colName: string) => {
+        const snap = await getDocs(query(collection(db, colName), where('ownerId', '==', uid)));
+        return snap.docs;
+      };
+
+      const [existingErkamDocs, existingKwDocs, existingNotaDocs, existingBkuDocs] = await Promise.all([
+        fetchOwnedIds('erkam'),
+        fetchOwnedIds('kwitansi'),
+        fetchOwnedIds('nota'),
+        fetchOwnedIds('bku'),
+      ]);
+
+      const ownedErkamIds = new Set(existingErkamDocs.map((d) => d.id));
+      const ownedKwIds = new Set(existingKwDocs.map((d) => d.id));
+      const ownedNotaIds = new Set(existingNotaDocs.map((d) => d.id));
+      const ownedBkuIds = new Set(existingBkuDocs.map((d) => d.id));
+
+      // Step 1: If replacing all data, remove existing owned records first
+      if (opts.mode === 'replace') {
+        onProgress('Menghapus data lama...');
+        const toDelete: Array<{ col: string; id: string }> = [];
+        existingErkamDocs.forEach((d) => toDelete.push({ col: 'erkam', id: d.id }));
+        existingKwDocs.forEach((d) => {
+          const st = (d.data() as { status?: string }).status;
+          if (isAdmin || st !== 'terverifikasi') {
+            toDelete.push({ col: 'kwitansi', id: d.id });
+          } else {
+            skippedLocked += 1;
+          }
+        });
+        existingNotaDocs.forEach((d) => toDelete.push({ col: 'nota', id: d.id }));
+        existingBkuDocs.forEach((d) => toDelete.push({ col: 'bku', id: d.id }));
+
+        for (let i = 0; i < toDelete.length; i += CHUNK_SIZE) {
+          const chunk = toDelete.slice(i, i + CHUNK_SIZE);
+          const batch = writeBatch(db);
+          chunk.forEach((r) => batch.delete(doc(db, r.col, r.id)));
+          await batch.commit();
+        }
+        ownedErkamIds.clear();
+        ownedKwIds.clear();
+        ownedNotaIds.clear();
+        ownedBkuIds.clear();
+        if (opts.restoreDocPhotos) {
+          await clearAllDocPhotos();
+        }
+      }
+
+      // Check IDs that exist in current view owned by someone else to avoid permission errors on cross-account restore
+      const foreignIds = new Set<string>();
+      if (isAdmin) {
+        erkam.forEach((x) => { if (x.ownerId !== uid) foreignIds.add(x.id); });
+        kwitansi.forEach((x) => { if (x.ownerId !== uid) foreignIds.add(x.id); });
+        nota.forEach((x) => { if (x.ownerId !== uid) foreignIds.add(x.id); });
+        bku.forEach((x) => { if (x.ownerId !== uid) foreignIds.add(x.id); });
+      }
+
+      const erkamIdMap = new Map<string, string>();
+      const kwIdMap = new Map<string, string>();
+      const notaIdMap = new Map<string, string>();
+
+      const resolveId = (origId: string, prefix: string, ownedSet: Set<string>, map: Map<string, string>) => {
+        const nextId = foreignIds.has(origId) || (payload.sourceUid && payload.sourceUid !== uid && !ownedSet.has(origId))
+          ? makeId(prefix)
+          : origId;
+        map.set(origId, nextId);
+        return nextId;
+      };
+
+      type BatchOp =
+        | { kind: 'set'; col: string; id: string; data: Record<string, unknown> }
+        | { kind: 'update'; col: string; id: string; data: Record<string, unknown> };
+
+      const ops: BatchOp[] = [];
+
+      // ERKAM
+      payload.data.erkam.forEach((item) => {
+        const targetId = resolveId(item.id, 'erk', ownedErkamIds, erkamIdMap);
+        const { id: _id, ...fields } = item;
+        if (opts.mode === 'merge' && ownedErkamIds.has(targetId)) {
+          ops.push({ kind: 'update', col: 'erkam', id: targetId, data: { ...fields, updatedAt: serverTimestamp() } });
+        } else {
+          ops.push({
+            kind: 'set',
+            col: 'erkam',
+            id: targetId,
+            data: { ...fields, ownerId: uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+          });
+        }
+      });
+
+      // Kwitansi
+      payload.data.kwitansi.forEach((item) => {
+        const targetId = resolveId(item.id, 'kwt', ownedKwIds, kwIdMap);
+        const { id: _id, ...fields } = item;
+        const mappedErkamId = fields.erkamId ? (erkamIdMap.get(fields.erkamId) ?? fields.erkamId) : '';
+        const safeStatus = !isAdmin && fields.status === 'terverifikasi' ? 'lunas' : fields.status;
+        if (opts.mode === 'merge' && ownedKwIds.has(targetId)) {
+          ops.push({
+            kind: 'update',
+            col: 'kwitansi',
+            id: targetId,
+            data: { ...fields, erkamId: mappedErkamId, status: safeStatus, updatedAt: serverTimestamp() },
+          });
+        } else {
+          ops.push({
+            kind: 'set',
+            col: 'kwitansi',
+            id: targetId,
+            data: {
+              ...fields,
+              erkamId: mappedErkamId,
+              status: safeStatus,
+              ownerId: uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+          });
+        }
+      });
+
+      // Nota
+      payload.data.nota.forEach((item) => {
+        const targetId = resolveId(item.id, 'nta', ownedNotaIds, notaIdMap);
+        const { id: _id, ...fields } = item;
+        const mappedKwId = fields.kwitansiId ? (kwIdMap.get(fields.kwitansiId) ?? fields.kwitansiId) : '';
+        if (opts.mode === 'merge' && ownedNotaIds.has(targetId)) {
+          ops.push({
+            kind: 'update',
+            col: 'nota',
+            id: targetId,
+            data: { ...fields, kwitansiId: mappedKwId, updatedAt: serverTimestamp() },
+          });
+        } else {
+          ops.push({
+            kind: 'set',
+            col: 'nota',
+            id: targetId,
+            data: {
+              ...fields,
+              kwitansiId: mappedKwId,
+              ownerId: uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+          });
+        }
+      });
+
+      // BKU
+      payload.data.bku.forEach((item) => {
+        const targetId =
+          foreignIds.has(item.id) || (payload.sourceUid && payload.sourceUid !== uid && !ownedBkuIds.has(item.id))
+            ? makeId('bku')
+            : item.id;
+        const { id: _id, ...fields } = item;
+        const mappedKwId = fields.refKwitansiId ? (kwIdMap.get(fields.refKwitansiId) ?? fields.refKwitansiId) : '';
+        if (opts.mode === 'merge' && ownedBkuIds.has(targetId)) {
+          ops.push({
+            kind: 'update',
+            col: 'bku',
+            id: targetId,
+            data: { ...fields, refKwitansiId: mappedKwId, updatedAt: serverTimestamp() },
+          });
+        } else {
+          ops.push({
+            kind: 'set',
+            col: 'bku',
+            id: targetId,
+            data: {
+              ...fields,
+              refKwitansiId: mappedKwId,
+              ownerId: uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+          });
+        }
+      });
+
+      // Commit in chunks
+      const totalOps = ops.length;
+      for (let i = 0; i < totalOps; i += CHUNK_SIZE) {
+        const done = Math.min(i + CHUNK_SIZE, totalOps);
+        onProgress(`Memulihkan data (${done}/${totalOps})...`);
+        const chunk = ops.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((op) => {
+          const ref = doc(db, op.col, op.id);
+          if (op.kind === 'update') {
+            batch.update(ref, op.data);
+          } else {
+            batch.set(ref, op.data);
+          }
+        });
+        await batch.commit();
+      }
+
+      // Restore settings if selected
+      if (opts.restoreSettings && payload.data.settings) {
+        onProgress('Memulihkan profil & kop surat...');
+        await updateDoc(doc(db, 'settings', uid), {
+          ...payload.data.settings,
+          updatedAt: serverTimestamp(),
+        });
+        writeCachedLogoUrl(payload.data.settings.logoUrl);
+        await updateDoc(doc(db, 'users', uid), {
+          madrasahName: payload.data.settings.namaMadrasah.slice(0, 160),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // Restore penerima list (localStorage)
+      if (opts.mode === 'replace') {
+        handleSavePenerimaList(payload.data.penerima);
+      } else if (payload.data.penerima.length > 0) {
+        const byId = new Map<string, PenerimaItem>();
+        penerimaList.forEach((p) => byId.set(p.id, p));
+        payload.data.penerima.forEach((p) => byId.set(p.id, p));
+        handleSavePenerimaList(Array.from(byId.values()));
+      }
+
+      // Restore documentation photos (IndexedDB) with remapped keys
+      if (opts.restoreDocPhotos && Object.keys(payload.data.docPhotos).length > 0) {
+        onProgress('Memulihkan foto dokumentasi...');
+        const entries = Object.entries(payload.data.docPhotos);
+        for (const [origKey, photos] of entries) {
+          let targetKey = origKey;
+          if (origKey.startsWith('kwt_')) {
+            const origKwId = origKey.slice(4);
+            const mapped = kwIdMap.get(origKwId);
+            if (mapped) targetKey = `kwt_${mapped}`;
+          } else if (notaIdMap.has(origKey)) {
+            targetKey = notaIdMap.get(origKey)!;
+          }
+          await saveDocPhotos(targetKey, photos);
+        }
+      }
+
+      await writeAudit(
+        'import',
+        'Backup Data',
+        uid,
+        `Memulihkan backup (${opts.mode === 'replace' ? 'Ganti Semua' : 'Gabungkan'}) — ERKAM: ${payload.counts.erkam}, Kwitansi: ${payload.counts.kwitansi}, Nota: ${payload.counts.nota}, BKU: ${payload.counts.bku}, Foto: ${opts.restoreDocPhotos ? payload.counts.docPhotosTotal : 0}.`,
+      );
+      showToast(
+        'Restore Berhasil',
+        `Data berhasil dipulihkan (${payload.counts.erkam} ERKAM · ${payload.counts.kwitansi} Kwitansi · ${payload.counts.bku} BKU)${skippedLocked > 0 ? `. ${skippedLocked} kwitansi terverifikasi tidak diubah.` : '.'}`,
+        'emerald',
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'restore_backup');
+    }
+  };
+
+  const handleResetAllData = async (opts: ResetOptions, onProgress: (text: string) => void) => {
+    if (!user) return;
+    const uid = user.uid;
+    const CHUNK_SIZE = 300;
+    const isAdmin = userRole === 'admin';
+
+    try {
+      const targetCols = ['erkam', 'kwitansi', 'nota', 'bku', 'notifications'];
+      if (isAdmin && opts.includeAuditLogs) {
+        targetCols.push('auditLogs');
+      }
+
+      let skippedLocked = 0;
+      const deleteRefs: Array<{ col: string; id: string }> = [];
+
+      onProgress('Mengumpulkan seluruh data...');
+      for (const colName of targetCols) {
+        const snap = await getDocs(query(collection(db, colName), where('ownerId', '==', uid)));
+        snap.docs.forEach((d) => {
+          if (colName === 'kwitansi' && !isAdmin) {
+            const st = (d.data() as { status?: string }).status;
+            if (st === 'terverifikasi') {
+              skippedLocked += 1;
+              return;
+            }
+          }
+          deleteRefs.push({ col: colName, id: d.id });
+        });
+      }
+
+      const total = deleteRefs.length;
+      for (let i = 0; i < total; i += CHUNK_SIZE) {
+        const done = Math.min(i + CHUNK_SIZE, total);
+        onProgress(`Menghapus data (${done}/${total})...`);
+        const chunk = deleteRefs.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((r) => batch.delete(doc(db, r.col, r.id)));
+        await batch.commit();
+      }
+
+      // Clear local penerima list & IndexedDB documentation photos
+      onProgress('Membersihkan daftar penerima & foto...');
+      handleSavePenerimaList([]);
+      await clearAllDocPhotos();
+
+      if (opts.resetSettings) {
+        onProgress('Mengembalikan pengaturan ke bawaan...');
+        const def = DEFAULT_SETTINGS(uid);
+        const { ownerId: _o, createdAt: _c, updatedAt: _u, ...resetFields } = def;
+        await updateDoc(doc(db, 'settings', uid), {
+          ...resetFields,
+          updatedAt: serverTimestamp(),
+        });
+        writeCachedLogoUrl('');
+        await updateDoc(doc(db, 'users', uid), {
+          madrasahName: resetFields.namaMadrasah.slice(0, 160),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (!(isAdmin && opts.includeAuditLogs)) {
+        await writeAudit(
+          'delete',
+          'Reset Data',
+          uid,
+          `Mereset seluruh data aplikasi (${total} dokumen Firestore, penerima & foto dokumentasi)${opts.resetSettings ? ' termasuk pengaturan bawaan' : ''}.`,
+        );
+      }
+
+      showToast(
+        'Reset Data Selesai',
+        skippedLocked > 0
+          ? `${total} data berhasil dihapus. ${skippedLocked} kwitansi terverifikasi dipertahankan (hanya Admin dapat menghapus).`
+          : `Seluruh data berhasil dibersihkan (${total} dokumen + penerima & foto dokumentasi).`,
+        'amber',
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'reset_all_data');
+    }
+  };
+
   // ---- USERS / RBAC (Admin only) ----
   const handleUpdateUserRole = async (
     target: UserProfile,
@@ -2207,6 +2622,24 @@ function BoskuApp() {
               currentUserRole={userRole}
               settings={effectiveSettings}
               onUpdateUserRole={handleUpdateUserRole}
+              onRequestConfirm={requestConfirm}
+            />
+          )}
+
+          {activeTab === 'backup' && (
+            <BackupRestoreView
+              userRole={userRole}
+              madrasahName={effectiveSettings.namaMadrasah}
+              counts={{
+                erkam: erkam.length,
+                kwitansi: kwitansi.length,
+                nota: nota.length,
+                bku: bku.length,
+                penerima: penerimaList.length,
+              }}
+              onBackup={handleBackupData}
+              onRestore={handleRestoreBackup}
+              onResetAll={handleResetAllData}
               onRequestConfirm={requestConfirm}
             />
           )}
