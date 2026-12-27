@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { Download, FileSpreadsheet, Printer } from 'lucide-react';
+import { AlertTriangle, Download, FileSpreadsheet, Printer, Trash2 } from 'lucide-react';
 import type {
   BkuEntry,
   ErkamItem,
@@ -9,16 +9,24 @@ import type {
 import { formatRupiah, formatTanggalIndo, getTahapDisplay, todayIso } from '../lib/format';
 import { exportExcelWorkbook, exportRekapPdf } from '../lib/exports';
 import { usePrintSettings } from '../lib/printSettings';
-import { computeErkamStageTotals, getErkamItemAmountForTahap } from '../lib/erkamSplit';
+import {
+  computeErkamStageTotals,
+  getErkamItemAmountForTahap,
+  resolveKwitansiForTahap,
+} from '../lib/erkamSplit';
 import { KopSurat } from './KopSurat';
 import { PaperSettingsControl } from './PaperSettingsControl';
+import type { ConfirmCardOptions } from './ConfirmCard';
 
 interface LaporanViewProps {
   settings: MadrasahSettings;
   erkam: ErkamItem[];
   allErkam?: ErkamItem[];
   kwitansi: KwitansiItem[];
+  allKwitansi?: KwitansiItem[];
   bku: BkuEntry[];
+  onCleanupOrphans?: (orphans: KwitansiItem[]) => Promise<void>;
+  onRequestConfirm?: (opts: ConfirmCardOptions) => void;
   onLogExport: (format: string) => void;
 }
 
@@ -27,7 +35,10 @@ export function LaporanView({
   erkam,
   allErkam,
   kwitansi,
+  allKwitansi,
   bku,
+  onCleanupOrphans,
+  onRequestConfirm,
   onLogExport,
 }: LaporanViewProps) {
   const tahapLabel = getTahapDisplay(settings.tahapBos);
@@ -39,9 +50,30 @@ export function LaporanView({
     [allErkam, erkam],
   );
 
+  const activeErkamIds = useMemo(
+    () => new Set(sourceErkam.map((e) => e.id)),
+    [sourceErkam],
+  );
+
   const stageBreakdown = useMemo(
     () => computeErkamStageTotals(sourceErkam),
     [sourceErkam],
+  );
+
+  const sourceKwitansi = useMemo(
+    () => (allKwitansi && allKwitansi.length > 0 ? allKwitansi : kwitansi),
+    [allKwitansi, kwitansi],
+  );
+
+  const resolvedKw = useMemo(
+    () =>
+      resolveKwitansiForTahap(
+        sourceKwitansi,
+        activeErkamIds,
+        tahapKey,
+        stageBreakdown.splitEvenly,
+      ),
+    [sourceKwitansi, activeErkamIds, tahapKey, stageBreakdown.splitEvenly],
   );
 
   const rekapKomponen = useMemo(() => {
@@ -52,10 +84,10 @@ export function LaporanView({
       cur.anggaran += getErkamItemAmountForTahap(e, tahapKey, stageBreakdown.splitEvenly);
       map.set(k, cur);
     });
-    kwitansi.forEach((kw) => {
+    resolvedKw.slices.forEach(({ item: kw, amount }) => {
       const k = kw.komponenBos || 'Lainnya';
       const cur = map.get(k) ?? { komponen: k, anggaran: 0, realisasi: 0 };
-      cur.realisasi += kw.jumlahBruto || 0;
+      cur.realisasi += amount;
       map.set(k, cur);
     });
     return Array.from(map.values())
@@ -63,18 +95,18 @@ export function LaporanView({
       .map((r) => ({
         ...r,
         sisa: Math.max(0, r.anggaran - r.realisasi),
-        persen: r.anggaran > 0 ? Math.min(100, (r.realisasi / r.anggaran) * 100) : 0,
+        persen: r.anggaran > 0 ? (r.realisasi / r.anggaran) * 100 : 0,
       }));
-  }, [sourceErkam, kwitansi, tahapKey, stageBreakdown.splitEvenly]);
+  }, [sourceErkam, resolvedKw.slices, tahapKey, stageBreakdown.splitEvenly]);
 
   const totals = useMemo(() => {
     const pagu = rekapKomponen.reduce((s, r) => s + r.anggaran, 0);
-    const realisasi = kwitansi.reduce((s, k) => s + (k.jumlahBruto || 0), 0);
-    const ppn = kwitansi.reduce((s, k) => s + (k.ppn || 0), 0);
-    const pph21 = kwitansi.reduce((s, k) => s + (k.pph21 || 0), 0);
-    const pph22 = kwitansi.reduce((s, k) => s + (k.pph22 || 0), 0);
-    const pph23 = kwitansi.reduce((s, k) => s + (k.pph23 || 0), 0);
-    const pph42 = kwitansi.reduce((s, k) => s + (k.pph4Ayat2 || 0), 0);
+    const realisasi = rekapKomponen.reduce((s, r) => s + r.realisasi, 0);
+    const ppn = resolvedKw.slices.reduce((s, { item: k }) => s + (k.ppn || 0), 0);
+    const pph21 = resolvedKw.slices.reduce((s, { item: k }) => s + (k.pph21 || 0), 0);
+    const pph22 = resolvedKw.slices.reduce((s, { item: k }) => s + (k.pph22 || 0), 0);
+    const pph23 = resolvedKw.slices.reduce((s, { item: k }) => s + (k.pph23 || 0), 0);
+    const pph42 = resolvedKw.slices.reduce((s, { item: k }) => s + (k.pph4Ayat2 || 0), 0);
     const totalPajak = ppn + pph21 + pph22 + pph23 + pph42;
     const bkuDebit = bku.reduce((s, b) => s + (b.debit || 0), 0);
     const bkuKredit = bku.reduce((s, b) => s + (b.kredit || 0), 0);
@@ -91,7 +123,7 @@ export function LaporanView({
       totalPajak,
       saldoBku,
     };
-  }, [rekapKomponen, kwitansi, bku]);
+  }, [rekapKomponen, resolvedKw.slices, bku]);
 
   const handleExportPdf = () => {
     void exportRekapPdf(rekapKomponen, totals, settings, printSettings);
@@ -112,9 +144,9 @@ export function LaporanView({
       },
       {
         name: 'Buku Pembantu Pajak (K3)',
-        rows: kwitansi
-          .filter((k) => k.totalPajak > 0)
-          .map((k, i) => ({
+        rows: resolvedKw.slices
+          .filter(({ item: k }) => k.totalPajak > 0)
+          .map(({ item: k }, i) => ({
             No: i + 1,
             Tanggal: k.tanggal,
             'No. Kwitansi': k.nomorKwitansi,
@@ -177,6 +209,40 @@ export function LaporanView({
           </button>
         </div>
       </div>
+
+      {/* Orphan Kwitansi Detection Banner (no-print) */}
+      {resolvedKw.orphans.length > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
+          <div className="flex items-start gap-2.5 text-xs text-amber-950">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              Ditemukan <strong>{resolvedKw.orphans.length} kwitansi yatim</strong> senilai{' '}
+              <strong className="font-sans tabular-nums">{formatRupiah(resolvedKw.orphanTotal)}</strong>{' '}
+              dari impor e-RKAM lama yang sudah dihapus. Data tersebut otomatis dikecualikan dari laporan agar nominal akurat.
+            </p>
+          </div>
+          {onCleanupOrphans && onRequestConfirm && (
+            <button
+              type="button"
+              onClick={() =>
+                onRequestConfirm({
+                  title: `Bersihkan ${resolvedKw.orphans.length} Kwitansi Yatim?`,
+                  message:
+                    'Menghapus permanen seluruh kwitansi & arsip dokumentasi sisa impor e-RKAM lama yang tidak lagi tertaut ke item e-RKAM aktif.',
+                  detail: `${resolvedKw.orphans.length} kwitansi · Total ${formatRupiah(resolvedKw.orphanTotal)}`,
+                  confirmLabel: 'Ya, Bersihkan Sekarang',
+                  variant: 'danger',
+                  onConfirm: () => onCleanupOrphans(resolvedKw.orphans),
+                })
+              }
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-amber-700 rounded-lg hover:bg-amber-800 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Bersihkan ({resolvedKw.orphans.length})
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Printable Official Report Sheet */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-10 print-sheet font-print-arial text-slate-900">

@@ -27,13 +27,18 @@ import type {
   NavTab,
 } from '../types/bos';
 import { formatRupiah, formatTanggalIndo, getMonthLabel, getTahapDisplay } from '../lib/format';
-import { computeErkamStageTotals, getErkamItemAmountForTahap } from '../lib/erkamSplit';
+import {
+  computeErkamStageTotals,
+  getErkamItemAmountForTahap,
+  resolveKwitansiForTahap,
+} from '../lib/erkamSplit';
 
 interface DashboardViewProps {
   settings: MadrasahSettings;
   erkam: ErkamItem[];
   allErkam?: ErkamItem[];
   kwitansi: KwitansiItem[];
+  allKwitansi?: KwitansiItem[];
   bku: BkuEntry[];
   onNavigate: (tab: NavTab) => void;
 }
@@ -43,6 +48,7 @@ export function DashboardView({
   erkam,
   allErkam,
   kwitansi,
+  allKwitansi,
   bku,
   onNavigate,
 }: DashboardViewProps) {
@@ -54,9 +60,30 @@ export function DashboardView({
     [allErkam, erkam],
   );
 
+  const activeErkamIds = useMemo(
+    () => new Set(sourceErkam.map((e) => e.id)),
+    [sourceErkam],
+  );
+
   const stageBreakdown = useMemo(
     () => computeErkamStageTotals(sourceErkam),
     [sourceErkam],
+  );
+
+  const sourceKwitansi = useMemo(
+    () => (allKwitansi && allKwitansi.length > 0 ? allKwitansi : kwitansi),
+    [allKwitansi, kwitansi],
+  );
+
+  const resolvedKw = useMemo(
+    () =>
+      resolveKwitansiForTahap(
+        sourceKwitansi,
+        activeErkamIds,
+        tahapKey,
+        stageBreakdown.splitEvenly,
+      ),
+    [sourceKwitansi, activeErkamIds, tahapKey, stageBreakdown.splitEvenly],
   );
 
   const stats = useMemo(() => {
@@ -65,8 +92,8 @@ export function DashboardView({
       0,
     );
     const pagu = totalErkam;
-    const totalRealisasi = kwitansi.reduce((sum, k) => sum + (k.jumlahBruto || 0), 0);
-    const totalPajak = kwitansi.reduce((sum, k) => sum + (k.totalPajak || 0), 0);
+    const totalRealisasi = resolvedKw.slices.reduce((sum, s) => sum + s.amount, 0);
+    const totalPajak = resolvedKw.slices.reduce((sum, { item: k }) => sum + (k.totalPajak || 0), 0);
 
     const totalDebit = bku.reduce((sum, b) => sum + (b.debit || 0), 0);
     const totalKredit = bku.reduce((sum, b) => sum + (b.kredit || 0), 0);
@@ -74,7 +101,7 @@ export function DashboardView({
     const serapanPersen = pagu > 0 ? Math.min(100, (totalRealisasi / pagu) * 100) : 0;
 
     return { pagu, totalRealisasi, totalPajak, saldoBku, serapanPersen, totalErkam };
-  }, [sourceErkam, stageBreakdown.splitEvenly, tahapKey, kwitansi, bku]);
+  }, [sourceErkam, stageBreakdown.splitEvenly, tahapKey, resolvedKw.slices, bku]);
 
   const komponenChartData = useMemo(() => {
     const map = new Map<string, { name: string; fullName: string; anggaran: number; realisasi: number }>();
@@ -91,7 +118,7 @@ export function DashboardView({
       curr.anggaran += amt;
       map.set(key, curr);
     });
-    kwitansi.forEach((k) => {
+    resolvedKw.slices.forEach(({ item: k, amount }) => {
       const key = k.komponenBos || 'Lainnya';
       const curr = map.get(key) ?? {
         name: key.length > 18 ? `${key.slice(0, 18)}…` : key,
@@ -99,11 +126,11 @@ export function DashboardView({
         anggaran: 0,
         realisasi: 0,
       };
-      curr.realisasi += k.jumlahBruto || 0;
+      curr.realisasi += amount;
       map.set(key, curr);
     });
     return Array.from(map.values()).slice(0, 6);
-  }, [sourceErkam, kwitansi, tahapKey, stageBreakdown.splitEvenly]);
+  }, [sourceErkam, resolvedKw.slices, tahapKey, stageBreakdown.splitEvenly]);
 
   const monthlyCashflow = useMemo(() => {
     const map = new Map<string, { month: string; key: string; masuk: number; keluar: number }>();
@@ -402,9 +429,9 @@ export function DashboardView({
             </div>
 
             {(() => {
-              const honorTotal = kwitansi
-                .filter((k) => k.komponenBos.startsWith('1.1') || k.komponenBos.toLowerCase().includes('honor rutin'))
-                .reduce((s, k) => s + (k.jumlahBruto || 0), 0);
+              const honorTotal = resolvedKw.slices
+                .filter(({ item: k }) => k.komponenBos.startsWith('1.1') || k.komponenBos.toLowerCase().includes('honor rutin'))
+                .reduce((s, { amount }) => s + amount, 0);
               const honorPct = stats.pagu > 0 ? (honorTotal / stats.pagu) * 100 : 0;
               return (
                 <div className="space-y-3 text-xs text-slate-600 leading-relaxed">

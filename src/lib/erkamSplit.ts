@@ -105,3 +105,92 @@ export function getErkamItemAmountForTahap(
   if (bucket === 't1') return tahapLabel === 'Tahap 1' ? val : 0;
   return tahapLabel === 'Tahap 2' ? val : 0;
 }
+
+export interface KwitansiTahapSlice<T extends { erkamId?: string; jumlahBruto?: number; sumberDana?: string; tanggal?: string }> {
+  item: T;
+  amount: number;
+}
+
+export interface ResolvedKwitansiForTahap<
+  T extends { erkamId?: string; jumlahBruto?: number; sumberDana?: string; tanggal?: string },
+> {
+  slices: KwitansiTahapSlice<T>[];
+  orphans: T[];
+  orphanTotal: number;
+  splitEvenly: boolean;
+}
+
+/**
+ * Resolves valid Kwitansi Dana BOS for a given stage:
+ * - Separates orphaned kwitansi whose non-empty erkamId no longer exists in active e-RKAM.
+ * - Uses the same explicit-vs-even stage rule so combined or single-stage-stamped annual
+ *   kwitansi are never double-counted at 200% in Tahap 1 while leaving Tahap 2 at 0%.
+ */
+export function resolveKwitansiForTahap<
+  T extends { erkamId?: string; jumlahBruto?: number; sumberDana?: string; tanggal?: string },
+>(
+  allKwitansi: T[],
+  activeErkamIds: Set<string>,
+  tahapLabel: 'Tahap 1' | 'Tahap 2',
+  parentErkamSplitEvenly: boolean,
+): ResolvedKwitansiForTahap<T> {
+  const orphans: T[] = [];
+  const valid: T[] = [];
+
+  allKwitansi.forEach((kw) => {
+    const eid = String(kw.erkamId || '').trim();
+    if (eid && activeErkamIds.size > 0 && !activeErkamIds.has(eid)) {
+      orphans.push(kw);
+    } else {
+      valid.push(kw);
+    }
+  });
+
+  const orphanTotal = orphans.reduce((s, k) => s + Math.max(0, Math.round(Number(k.jumlahBruto) || 0)), 0);
+
+  // Detect whether valid kwitansi genuinely contain both Tahap 1 and Tahap 2 entries
+  let explicitT1 = 0;
+  let explicitT2 = 0;
+  valid.forEach((kw) => {
+    const val = Math.max(0, Math.round(Number(kw.jumlahBruto) || 0));
+    const bucket = classifyErkamStage(kw.sumberDana);
+    if (bucket === 't1') explicitT1 += val;
+    else if (bucket === 't2') explicitT2 += val;
+  });
+
+  const hasBothExplicit = explicitT1 > 0 && explicitT2 > 0;
+  const splitEvenly = !hasBothExplicit && parentErkamSplitEvenly;
+
+  const slices: KwitansiTahapSlice<T>[] = [];
+  valid.forEach((kw) => {
+    const val = Math.max(0, Math.round(Number(kw.jumlahBruto) || 0));
+    if (val <= 0) return;
+
+    let amount = 0;
+    if (splitEvenly) {
+      amount = tahapLabel === 'Tahap 2' ? Math.floor(val / 2) : Math.ceil(val / 2);
+    } else {
+      const bucket = classifyErkamStage(kw.sumberDana);
+      if (bucket === 'combined') {
+        const m = parseInt(String(kw.tanggal || '').slice(5, 7), 10);
+        if (m >= 1 && m <= 6 && !/1\s*(&|dan)\s*2|i\s*(&|dan)\s*ii|tahunan/i.test(String(kw.sumberDana || ''))) {
+          amount = tahapLabel === 'Tahap 1' ? val : 0;
+        } else if (m >= 7 && m <= 12 && !/1\s*(&|dan)\s*2|i\s*(&|dan)\s*ii|tahunan/i.test(String(kw.sumberDana || ''))) {
+          amount = tahapLabel === 'Tahap 2' ? val : 0;
+        } else {
+          amount = tahapLabel === 'Tahap 2' ? Math.floor(val / 2) : Math.ceil(val / 2);
+        }
+      } else if (bucket === 't1') {
+        amount = tahapLabel === 'Tahap 1' ? val : 0;
+      } else {
+        amount = tahapLabel === 'Tahap 2' ? val : 0;
+      }
+    }
+
+    if (amount > 0) {
+      slices.push({ item: kw, amount });
+    }
+  });
+
+  return { slices, orphans, orphanTotal, splitEvenly };
+}

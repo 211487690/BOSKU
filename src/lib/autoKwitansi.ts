@@ -185,6 +185,43 @@ export function buildAutoKwitansiPayloads(
           dibuatOleh: author,
         });
       }
+    } else if (isCombinedStage && totalBudget > 1) {
+      const t1Amount = Math.ceil(totalBudget / 2);
+      const t2Amount = Math.floor(totalBudget / 2);
+      const splits: Array<{ amount: number; month: string; label: string; sumber: string }> = [
+        { amount: t1Amount, month: '01', label: 'Tahap 1', sumber: 'APBN - BOS Tahap 1' },
+        { amount: t2Amount, month: '07', label: 'Tahap 2', sumber: 'APBN - BOS Tahap 2' },
+      ];
+      for (const sp of splits) {
+        if (sp.amount <= 0) continue;
+        const nomorKwitansi = `${prefix}${String(seq).padStart(3, '0')}`.slice(0, 80);
+        seq += 1;
+        results.push({
+          nomorKwitansi,
+          tanggal: `${year}-${sp.month}-12`,
+          kodeKegiatan,
+          erkamId: item.id.slice(0, 128),
+          komponenBos,
+          uraian: `${baseUraian} — ${sp.label} ${year}`.slice(0, 360),
+          diterimaDari,
+          dibayarKepada: 'Penerima (lengkapi)',
+          npwpToko: '',
+          alamatToko: '',
+          kategoriPajak: 'non_pajak',
+          jumlahBruto: sp.amount,
+          ppn: 0,
+          pph21: 0,
+          pph22: 0,
+          pph23: 0,
+          pph4Ayat2: 0,
+          totalPajak: 0,
+          jumlahNetto: sp.amount,
+          metodeBayar: 'transfer',
+          sumberDana: sp.sumber,
+          status: 'draft',
+          dibuatOleh: author,
+        });
+      }
     } else {
       const monthNum = String(startMonthIdx + 1).padStart(2, '0');
       const nomorKwitansi = `${prefix}${String(seq).padStart(3, '0')}`.slice(0, 80);

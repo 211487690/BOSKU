@@ -343,17 +343,6 @@ export async function exportSingleKwitansiPdf(
 
   // Baris 1 Kanan: Penerima
   doc.text('Penerima', rightX, sigY);
-  if (item.jumlahBruto > 5_000_000) {
-    doc.setDrawColor(100, 116, 139);
-    doc.setLineDashPattern([1.2, 1.2], 0);
-    doc.rect(rightX, sigY + 4, 32, 12);
-    doc.setLineDashPattern([], 0);
-    doc.setFontSize(7.5);
-    doc.setTextColor(71, 85, 105);
-    doc.text('Meterai Rp10.000', rightX + 16, sigY + 11, { align: 'center' });
-    doc.setFontSize(9.8);
-    doc.setTextColor(0, 0, 0);
-  }
   doc.setFont('helvetica', 'bold');
   doc.text(item.dibayarKepada || '_______________________', rightX, sigY + 23);
 

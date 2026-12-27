@@ -1427,13 +1427,7 @@ export function KwitansiView({
                     <div />
                     <div className="text-left pl-4 sm:pl-10">
                       <p>Penerima</p>
-                      <div className="h-16 flex items-center">
-                        {previewItem.jumlahBruto > 5_000_000 && (
-                          <span className="inline-block px-2 py-1 border border-dashed border-slate-500 text-[10px] text-slate-700">
-                            Meterai Rp10.000
-                          </span>
-                        )}
-                      </div>
+                      <div className="h-16" />
                       <p className="font-bold">{previewItem.dibayarKepada}</p>
                     </div>
                   </div>

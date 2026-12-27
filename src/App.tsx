@@ -2064,6 +2064,7 @@ function BoskuApp() {
               erkam={filteredErkam}
               allErkam={erkam}
               kwitansi={filteredKwitansi}
+              allKwitansi={kwitansi}
               bku={filteredBku}
               onNavigate={setActiveTab}
             />
@@ -2184,7 +2185,10 @@ function BoskuApp() {
               erkam={filteredErkam}
               allErkam={erkam}
               kwitansi={filteredKwitansi}
+              allKwitansi={kwitansi}
               bku={filteredBku}
+              onCleanupOrphans={handleBulkDeleteKwitansi}
+              onRequestConfirm={requestConfirm}
               onLogExport={(format) => {
                 void writeAudit('export', 'Laporan', 'rekap', `Mengekspor Laporan Rekapitulasi LPJ BOS ${getTahapDisplay(activeTahap)} ke format ${format}.`);
                 showToast(`Ekspor ${format} Berhasil`, 'Dokumen laporan rekapitulasi siap digunakan.');
