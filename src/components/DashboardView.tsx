@@ -27,10 +27,12 @@ import type {
   NavTab,
 } from '../types/bos';
 import { formatRupiah, formatTanggalIndo, getMonthLabel, getTahapDisplay } from '../lib/format';
+import { computeErkamStageTotals, getErkamItemAmountForTahap } from '../lib/erkamSplit';
 
 interface DashboardViewProps {
   settings: MadrasahSettings;
   erkam: ErkamItem[];
+  allErkam?: ErkamItem[];
   kwitansi: KwitansiItem[];
   bku: BkuEntry[];
   onNavigate: (tab: NavTab) => void;
@@ -39,12 +41,29 @@ interface DashboardViewProps {
 export function DashboardView({
   settings,
   erkam,
+  allErkam,
   kwitansi,
   bku,
   onNavigate,
 }: DashboardViewProps) {
+  const tahapLabel = getTahapDisplay(settings.tahapBos);
+  const tahapKey: 'Tahap 1' | 'Tahap 2' = tahapLabel === 'Tahap 2' ? 'Tahap 2' : 'Tahap 1';
+
+  const sourceErkam = useMemo(
+    () => (allErkam && allErkam.length > 0 ? allErkam : erkam),
+    [allErkam, erkam],
+  );
+
+  const stageBreakdown = useMemo(
+    () => computeErkamStageTotals(sourceErkam),
+    [sourceErkam],
+  );
+
   const stats = useMemo(() => {
-    const totalErkam = erkam.reduce((sum, e) => sum + (e.jumlahAnggaran || 0), 0);
+    const totalErkam = sourceErkam.reduce(
+      (sum, e) => sum + getErkamItemAmountForTahap(e, tahapKey, stageBreakdown.splitEvenly),
+      0,
+    );
     const pagu = totalErkam;
     const totalRealisasi = kwitansi.reduce((sum, k) => sum + (k.jumlahBruto || 0), 0);
     const totalPajak = kwitansi.reduce((sum, k) => sum + (k.totalPajak || 0), 0);
@@ -55,11 +74,13 @@ export function DashboardView({
     const serapanPersen = pagu > 0 ? Math.min(100, (totalRealisasi / pagu) * 100) : 0;
 
     return { pagu, totalRealisasi, totalPajak, saldoBku, serapanPersen, totalErkam };
-  }, [erkam, kwitansi, bku]);
+  }, [sourceErkam, stageBreakdown.splitEvenly, tahapKey, kwitansi, bku]);
 
   const komponenChartData = useMemo(() => {
     const map = new Map<string, { name: string; fullName: string; anggaran: number; realisasi: number }>();
-    erkam.forEach((e) => {
+    sourceErkam.forEach((e) => {
+      const amt = getErkamItemAmountForTahap(e, tahapKey, stageBreakdown.splitEvenly);
+      if (amt <= 0) return;
       const key = e.komponenBos || 'Lainnya';
       const curr = map.get(key) ?? {
         name: key.length > 18 ? `${key.slice(0, 18)}…` : key,
@@ -67,7 +88,7 @@ export function DashboardView({
         anggaran: 0,
         realisasi: 0,
       };
-      curr.anggaran += e.jumlahAnggaran || 0;
+      curr.anggaran += amt;
       map.set(key, curr);
     });
     kwitansi.forEach((k) => {
@@ -82,7 +103,7 @@ export function DashboardView({
       map.set(key, curr);
     });
     return Array.from(map.values()).slice(0, 6);
-  }, [erkam, kwitansi]);
+  }, [sourceErkam, kwitansi, tahapKey, stageBreakdown.splitEvenly]);
 
   const monthlyCashflow = useMemo(() => {
     const map = new Map<string, { month: string; key: string; masuk: number; keluar: number }>();
@@ -133,7 +154,7 @@ export function DashboardView({
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="rounded-2xl p-5 bg-gradient-to-br from-emerald-700 to-teal-800 text-white shadow-sm">
           <div className="flex items-start justify-between gap-3">
-            <p className="text-xs font-medium text-emerald-100">Pagu / Anggaran ERKAM</p>
+            <p className="text-xs font-medium text-emerald-100">Pagu / ERKAM {tahapLabel}</p>
             <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
               <FileSpreadsheet className="w-4.5 h-4.5 text-white" />
             </div>
@@ -142,7 +163,7 @@ export function DashboardView({
             {formatRupiah(stats.pagu)}
           </p>
           <p className="mt-2 text-xs text-emerald-100/90">
-            {erkam.length} item rencana aktif
+            {sourceErkam.length} item rencana aktif
           </p>
         </div>
 

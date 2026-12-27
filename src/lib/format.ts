@@ -125,22 +125,24 @@ export function terbilangRupiah(amount: number): string {
 
 export function safeNumber(val: unknown): number {
   if (typeof val === 'number') return Number.isFinite(val) && val >= 0 ? val : 0;
-  if (typeof val === 'string') {
-    const cleaned = val.replace(/[^0-9.,-]/g, '').replace(/\./g, '').replace(',', '.');
-    const parsed = Number(cleaned);
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-  }
+  if (typeof val === 'string') return parseIndoNumber(val);
   return 0;
 }
 
 /**
  * Parses numeric values from Excel/CSV exports in either Indonesian format
- * ("7.609.500", "58.000", "1.300.000,50") or standard JS/US numbers.
+ * ("7.609.500", "58.000", "1.300.000,50", "Rp 1.300.000,-") or standard JS/US numbers.
  */
 export function parseIndoNumber(val: unknown): number {
   if (typeof val === 'number') return Number.isFinite(val) && val >= 0 ? val : 0;
   if (typeof val !== 'string') return 0;
-  const cleaned = val.replace(/[^0-9.,-]/g, '').trim();
+  const cleaned = val
+    .trim()
+    .replace(/[,-]\s*$/, '')
+    .replace(/[,-]+$/, '')
+    .replace(/[^0-9.,-]/g, '')
+    .replace(/^[.-]+|[.-]+$/g, '')
+    .trim();
   if (!cleaned) return 0;
 
   let normalized = cleaned;

@@ -20,6 +20,7 @@ import {
   type MadrasahSettings,
 } from '../types/bos';
 import { formatRupiah, getTahapDisplay, safeNumber } from '../lib/format';
+import { computeErkamStageTotals } from '../lib/erkamSplit';
 import {
   downloadErkamTemplateExcel,
   exportErkamExcel,
@@ -110,6 +111,8 @@ export function ErkamView({
       ),
     [filtered],
   );
+
+  const stageSplit = useMemo(() => computeErkamStageTotals(filtered), [filtered]);
 
   const selectedItems = useMemo(
     () => filtered.filter((it) => selectedIds.has(it.id)),
@@ -421,10 +424,15 @@ export function ErkamView({
           <span className="text-slate-600">
             Menampilkan <strong className="text-slate-900">{filtered.length}</strong> rencana kegiatan
           </span>
-          <div className="flex items-center gap-4 font-sans tabular-nums">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-sans tabular-nums">
             <span className="text-slate-600">
-              Total Anggaran: <strong className="text-slate-900">{formatRupiah(totals.anggaran)}</strong>
+              Total Item: <strong className="text-slate-900">{formatRupiah(totals.anggaran)}</strong>
             </span>
+            {stageSplit.total > 0 && (
+              <span className="text-slate-500">
+                (T1: <strong className="text-emerald-800">{formatRupiah(stageSplit.tahap1)}</strong> · T2: <strong className="text-amber-700">{formatRupiah(stageSplit.tahap2)}</strong>)
+              </span>
+            )}
             <span className="text-slate-600">
               Realisasi: <strong className="text-emerald-800">{formatRupiah(totals.realisasi)}</strong>
             </span>

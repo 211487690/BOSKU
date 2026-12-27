@@ -773,27 +773,29 @@ export function DokumentasiView({
         )}
       </div>
 
-      {/* Print-Only A4 Sheets (1–2 cards per A4 page, Arial font, KopSurat with logo) */}
+      {/* Print-Only Sheets — strictly 1 dokumentasi per sheet (A4/F4, Portrait/Landscape, Arial font, KopSurat with logo) */}
       <div className="print-only print-sheet font-print-arial text-slate-900">
         {itemsToPrint.map((item, idx) => {
-          const isStartOfPage = idx % 2 === 0;
+          const isLandscape = printSettings.orientation === 'landscape';
+          const isF4 = printSettings.paperSize === 'F4';
+          const frameMinHeight = isLandscape ? (isF4 ? '125mm' : '118mm') : isF4 ? '210mm' : '185mm';
+          const singleImgMaxHeight = isLandscape ? (isF4 ? '115mm' : '108mm') : isF4 ? '195mm' : '172mm';
+          const gridImgMaxHeight = isLandscape ? (isF4 ? '54mm' : '50mm') : isF4 ? '92mm' : '82mm';
           return (
             <div
               key={item.id}
-              className={`print-break-inside-avoid ${
-                isStartOfPage && idx > 0 ? 'mt-8 pt-6 border-t border-dashed border-slate-400' : idx > 0 ? 'mt-6' : ''
-              }`}
+              className="print-break-inside-avoid"
               style={
-                isStartOfPage && idx > 0
+                idx > 0
                   ? { pageBreakBefore: 'always', breakBefore: 'page' }
                   : undefined
               }
             >
-              {isStartOfPage && <KopSurat settings={settings} forceLogo={true} />}
+              <KopSurat settings={settings} forceLogo={true} />
 
-              <div className="mt-3 mb-2">
+              <div className="mt-4 mb-3">
                 <p className="text-sm font-bold uppercase tracking-wide">Dokumentasi</p>
-                <table className="table-borderless text-xs mt-1 leading-snug">
+                <table className="table-borderless text-xs mt-1.5 leading-snug">
                   <tbody>
                     <tr>
                       <td className="pr-2 font-semibold w-32">Nomor Kwitansi</td>
@@ -814,32 +816,32 @@ export function DokumentasiView({
                 </table>
               </div>
 
-              {/* Clean printable borderline frame (always visible even if empty so physical photos can be glued) */}
+              {/* Clean printable borderline frame (strictly 1 dokumentasi filling 1 sheet) */}
               <div
-                className="border-2 border-dashed border-slate-800 p-3 flex items-center justify-center bg-white"
-                style={{ minHeight: item.photos.length === 0 ? '88mm' : '82mm' }}
+                className="border-2 border-dashed border-slate-800 p-4 flex items-center justify-center bg-white"
+                style={{ minHeight: frameMinHeight }}
               >
                 {item.photos.length === 0 ? (
-                  <p className="text-[11px] text-slate-400">
+                  <p className="text-xs text-slate-400">
                     (Tempelkan foto bukti dokumentasi / barang / kegiatan di dalam kotak ini)
                   </p>
                 ) : (
                   <div
-                    className={`w-full grid gap-2.5 ${
+                    className={`w-full grid gap-3 ${
                       item.photos.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
                     }`}
                   >
                     {item.photos.map((photo) => (
                       <div
                         key={photo.id}
-                        className="border border-slate-400 flex items-center justify-center bg-white p-1"
+                        className="border border-slate-400 flex items-center justify-center bg-white p-1.5"
                       >
                         <img
                           src={photo.dataUrl}
                           alt={`Dokumentasi ${item.nomorKwitansi}`}
                           className="max-w-full object-contain"
                           style={{
-                            maxHeight: item.photos.length === 1 ? '78mm' : '38mm',
+                            maxHeight: item.photos.length === 1 ? singleImgMaxHeight : gridImgMaxHeight,
                           }}
                         />
                       </div>

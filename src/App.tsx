@@ -390,7 +390,7 @@ function BoskuApp() {
 
     unsubs.push(
       onSnapshot(
-        makeScopedQuery('erkam', 300),
+        makeScopedQuery('erkam', 1000),
         (snap) => {
           const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ErkamItem, 'id'>) }));
           setErkam(sortByCreatedDesc(rows));
@@ -401,7 +401,7 @@ function BoskuApp() {
 
     unsubs.push(
       onSnapshot(
-        makeScopedQuery('kwitansi', 400),
+        makeScopedQuery('kwitansi', 1500),
         (snap) => {
           const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<KwitansiItem, 'id'>) }));
           setKwitansi(sortByCreatedDesc(rows));
@@ -412,7 +412,7 @@ function BoskuApp() {
 
     unsubs.push(
       onSnapshot(
-        makeScopedQuery('nota', 150),
+        makeScopedQuery('nota', 500),
         (snap) => {
           const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NotaItem, 'id'>) }));
           setNota(sortByCreatedDesc(rows));
@@ -423,7 +423,7 @@ function BoskuApp() {
 
     unsubs.push(
       onSnapshot(
-        makeScopedQuery('bku', 200),
+        makeScopedQuery('bku', 1000),
         (snap) => {
           const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BkuEntry, 'id'>) }));
           setBku(sortByCreatedDesc(rows));
@@ -1315,15 +1315,60 @@ function BoskuApp() {
     }
   };
 
+  const syncErkamRealisasiFromKwitansi = useCallback(
+    async (affectedErkamIds: string[], nextKwitansiList: KwitansiItem[]) => {
+      const uniqueIds = Array.from(new Set(affectedErkamIds.filter(Boolean)));
+      if (uniqueIds.length === 0) return;
+      const CHUNK_SIZE = 350;
+      const updates: Array<{ id: string; realisasiJumlah: number; status: ErkamItem['status'] }> = [];
+
+      uniqueIds.forEach((erkId) => {
+        const target = erkam.find((e) => e.id === erkId);
+        if (!target) return;
+        const sumRealisasi = nextKwitansiList
+          .filter((k) => k.erkamId === erkId)
+          .reduce((s, k) => s + (Number(k.jumlahBruto) || 0), 0);
+        const rounded = Math.max(0, Math.round(sumRealisasi));
+        const nextStatus: ErkamItem['status'] =
+          rounded >= target.jumlahAnggaran && target.jumlahAnggaran > 0
+            ? 'selesai'
+            : rounded > 0
+              ? 'sebagian'
+              : 'belum_terealisasi';
+        if (rounded !== (target.realisasiJumlah || 0) || nextStatus !== target.status) {
+          updates.push({ id: erkId, realisasiJumlah: rounded, status: nextStatus });
+        }
+      });
+
+      for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
+        const batch = writeBatch(db);
+        updates.slice(i, i + CHUNK_SIZE).forEach((u) => {
+          batch.update(doc(db, 'erkam', u.id), {
+            realisasiJumlah: u.realisasiJumlah,
+            status: u.status,
+            updatedAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
+      }
+    },
+    [erkam],
+  );
+
   const handleUpdateKwitansi = async (
     id: string,
     data: Partial<Omit<KwitansiItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>,
   ) => {
+    const prevKw = kwitansi.find((k) => k.id === id);
     try {
       await updateDoc(doc(db, 'kwitansi', id), {
         ...data,
         updatedAt: serverTimestamp(),
       });
+      if (prevKw) {
+        const nextList = kwitansi.map((k) => (k.id === id ? { ...k, ...data } : k));
+        await syncErkamRealisasiFromKwitansi([prevKw.erkamId, data.erkamId || ''], nextList);
+      }
       await writeAudit('update', 'Kwitansi', id, `Memperbarui kwitansi ${data.nomorKwitansi || id}.`);
       showToast('Kwitansi Diperbarui', 'Perubahan bukti kwitansi tersimpan ke Firebase.');
     } catch (err) {
@@ -1354,6 +1399,10 @@ function BoskuApp() {
     try {
       await deleteDoc(doc(db, 'kwitansi', item.id));
       await deleteDocPhotosByKeys([`kwt_${item.id}`]);
+      if (item.erkamId) {
+        const nextList = kwitansi.filter((k) => k.id !== item.id);
+        await syncErkamRealisasiFromKwitansi([item.erkamId], nextList);
+      }
       await writeAudit('delete', 'Kwitansi', item.id, `Menghapus kwitansi ${item.nomorKwitansi} (${formatRupiah(item.jumlahBruto)}).`, item.ownerId);
       showToast('Kwitansi Dihapus', `${item.nomorKwitansi} dan dokumentasinya telah dihapus.`, 'amber');
     } catch (err) {
@@ -1416,6 +1465,12 @@ function BoskuApp() {
           }
         });
         await deleteDocPhotosByKeys(photoKeys);
+      }
+
+      // Recalculate affected ERKAM realization totals so numbers stay exact
+      const affectedErkamIds = deletable.map((kw) => kw.erkamId).filter(Boolean);
+      if (affectedErkamIds.length > 0) {
+        await syncErkamRealisasiFromKwitansi(affectedErkamIds, remainingKwitansi);
       }
 
       const lockedNote =
@@ -2007,6 +2062,7 @@ function BoskuApp() {
             <DashboardView
               settings={effectiveSettings}
               erkam={filteredErkam}
+              allErkam={erkam}
               kwitansi={filteredKwitansi}
               bku={filteredBku}
               onNavigate={setActiveTab}

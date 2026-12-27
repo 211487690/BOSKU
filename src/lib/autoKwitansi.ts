@@ -124,7 +124,12 @@ export function buildAutoKwitansiPayloads(
     const komponenBos = (item.komponenBos || '2.1 Kegiatan Rutin (Operasional, ATK, Daya & Jasa, Pemeliharaan)').slice(0, 140);
 
     if (isMonthlyUnit) {
-      const monthsCount = Math.min(12, volRaw);
+      const explicitMonthMatch = /\b(\d{1,2})\s*(?:bulan|bln)\b/i.exec(unitText);
+      const parsedExplicitMonths = explicitMonthMatch ? parseInt(explicitMonthMatch[1], 10) : 0;
+      const monthsCount =
+        parsedExplicitMonths >= 1 && parsedExplicitMonths <= 12
+          ? parsedExplicitMonths
+          : Math.min(12, volRaw);
       const unitHargaRaw = Math.round(Number(item.hargaSatuan) || 0);
       const perMonthDefault =
         monthsCount > 1 && unitHargaRaw > 0 && Math.abs(unitHargaRaw * monthsCount - totalBudget) <= monthsCount

@@ -807,6 +807,36 @@ function cleanErkamDetailText(raw: string): string {
 function parseKoefisien(raw: unknown): { volume: number; satuan: string; rawText: string } {
   const rawText = cleanCell(raw);
   if (!rawText) return { volume: 1, satuan: 'Paket', rawText: '1 Paket' };
+
+  // Handle compound Kemenag e-RKAM coefficients like "2 org x 12 bln" or "3 orang × 6 bulan"
+  if (/[x×*]/i.test(rawText)) {
+    const parts = rawText.split(/\s*[x×*]\s*/i).filter(Boolean);
+    let totalVol = 1;
+    let foundFactor = false;
+    const unitParts: string[] = [];
+    for (const part of parts) {
+      const m = part.trim().match(/^([0-9]+(?:[.,][0-9]+)?)\s*(.*)$/);
+      if (m) {
+        const factor = parseIndoNumber(m[1]);
+        if (factor > 0) {
+          totalVol *= factor;
+          foundFactor = true;
+        }
+        unitParts.push(part.trim());
+      } else {
+        unitParts.push(part.trim());
+      }
+    }
+    if (foundFactor && totalVol > 0) {
+      const roundedVol = Number.isInteger(totalVol) ? totalVol : Number(totalVol.toFixed(2));
+      return {
+        volume: Math.max(0.01, roundedVol),
+        satuan: unitParts.join(' x ').slice(0, 40) || 'Paket',
+        rawText,
+      };
+    }
+  }
+
   const match = rawText.match(/^([0-9]+(?:[.,][0-9]+)?)\s*(.*)$/);
   if (!match) {
     return { volume: 1, satuan: rawText.slice(0, 40) || 'Paket', rawText };
@@ -1012,7 +1042,13 @@ export function parseErkamSheetMatrix(matrix: unknown[][]): ParsedErkamRow[] {
       if (!cleanedUraian) continue;
 
       const koef = parseKoefisien(koefStr);
-      const total = jumlahVal > 0 ? Math.round(jumlahVal) : Math.round(koef.volume * hargaVal);
+      const stageSum = Math.round(tahap1Val + tahap2Val);
+      const total =
+        jumlahVal > 0
+          ? Math.round(jumlahVal)
+          : stageSum > 0
+            ? stageSum
+            : Math.round(koef.volume * hargaVal);
       if (total <= 0) continue;
 
       const resolvedHarga =
